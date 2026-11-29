@@ -23,8 +23,12 @@ Everything comes from the release's own files, never from a hand-kept list.
   claim one address, and a page in a language folder that is not a song or version page,
   are refused.
 - **Redirect lines** for `_redirects`: one exact 308 line for each alternative form of a
-  page outside the language folders (35 lines for the November 24 release). **No release
-  carries them yet**, and they have not been tried on Pages itself; see Limits.
+  page outside the language folders (35 lines for the November 24 release). They are
+  written into a release only on request (`--allow-redirects-change`, see
+  [Owner publication](OWNER_PUBLICATION.md)), as a marked block at the top of
+  `_redirects`. Later interface releases rewrite the block from their own file list;
+  catalog releases carry it unchanged. **No release carries them yet**; see Limits for what
+  they change on Pages.
 - **Zone redirect rules** for the song and version pages, which are too many for one line
   each: four rules that answer 308 for `GET` and `HEAD` only, scoped to one hostname. They
   rely on two facts the release holds: a slug never contains a dot and is never `index`
@@ -145,11 +149,16 @@ window so it can be subtracted from analytics.
 
 ## Limits
 
-- **The redirect lines have not been published to Pages.** Production already answers 308
-  for every one of those addresses by itself. Whether the same lines in `_redirects` leave
-  Pages unchanged (no loop on `/support` or `/lab/`, the same answer to `POST`) must be
-  shown on a Pages preview before a release carries them to both hosts; otherwise they go
-  in the Worker's copy only.
+- **On Pages the redirect lines change one thing.** Pages already answers 308 for every one
+  of those addresses by itself. Tried on November 29, 2026 on a stand-in site with one page
+  of every shape, deployed with and without the generated lines and asked the same 846
+  cases: every `GET` and `HEAD` answer was identical, header for header, and nothing
+  looped. The one difference: a line in `_redirects` applies to every method, so a `POST`
+  to an alternative address is redirected (308) where Pages alone refuses it (405). No
+  release has carried the lines yet; the first one that does is compared with production
+  before it is published.
+- The lines assume `html_handling: "auto-trailing-slash"` on the Worker. With another
+  setting some of them would redirect a page to itself.
 - A Worker's version address cannot exercise zone rules, so there the song and version
   aliases answer 307. That takes an acceptance on a version address and must be zero on a
   hostname inside the zone.

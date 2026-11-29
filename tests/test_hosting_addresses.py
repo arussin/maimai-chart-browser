@@ -5,11 +5,15 @@ import unittest
 
 from maimai_intelligence import public_routes, seo
 from maimai_intelligence.hosting_addresses import (
+    ALIAS_BLOCK_END,
+    ALIAS_BLOCK_START,
     MAX_STATIC_REDIRECTS,
     PageAddress,
     address,
+    compose_redirects,
     page_addresses,
     redirect_lines,
+    split_redirects,
     zone_redirect_rules,
 )
 from maimai_intelligence.route_model import valid_permalink_slug
@@ -191,6 +195,127 @@ class PageAddressTests(unittest.TestCase):
             redirect_lines(page_addresses(too_many, ROUTES))
         with self.assertRaisesRegex(ValueError, "cannot be written safely"):
             redirect_lines(page_addresses(["x" * 600 + ".html"], ROUTES))
+
+
+class RedirectFileTests(unittest.TestCase):
+    KEPT = "/songs/* /en/songs/:splat 301\n/en/songs/old/ /en/songs/new/ 301\n"
+    LINES = ("/index.html / 308", "/support/ /support 308")
+
+    def test_the_generated_block_goes_first_and_comes_back_out_unchanged(self):
+        text = compose_redirects(self.KEPT, self.LINES)
+        self.assertEqual(
+            text,
+            f"{ALIAS_BLOCK_START}\n/index.html / 308\n/support/ /support 308\n"
+            f"{ALIAS_BLOCK_END}\n{self.KEPT}",
+        )
+        self.assertEqual(split_redirects(text), (self.LINES, self.KEPT))
+        self.assertEqual(split_redirects(self.KEPT), (None, self.KEPT))
+        self.assertEqual(compose_redirects(self.KEPT, None), self.KEPT)
+        self.assertEqual(split_redirects(compose_redirects("", ())), ((), ""))
+        # The hand-kept part follows the block byte for byte, final line ending or not.
+        for rest in ("/a /b 301", "/a /b 301\n", "\n# note\n/a /b 301\n\n"):
+            composed = compose_redirects(rest, self.LINES)
+            self.assertEqual(split_redirects(composed), (self.LINES, rest))
+            self.assertTrue(composed.endswith(ALIAS_BLOCK_END + "\n" + rest))
+        # Both markers are comments to the host.
+        self.assertTrue(ALIAS_BLOCK_START.startswith("# ") and ALIAS_BLOCK_END.startswith("# "))
+
+    def test_a_damaged_or_doubled_block_is_refused(self):
+        text = compose_redirects(self.KEPT, self.LINES)
+        for damaged in (
+            text.replace(ALIAS_BLOCK_END + "\n", ""),
+            text.replace(ALIAS_BLOCK_START + "\n", ""),
+            self.KEPT + text,
+            text + ALIAS_BLOCK_END + "\n",
+        ):
+            with self.subTest(damaged=damaged[:40]), self.assertRaisesRegex(ValueError, "damaged"):
+                split_redirects(damaged)
+        with self.assertRaisesRegex(ValueError, "already holds a generated block"):
+            compose_redirects(text, self.LINES)
+
+    def test_markers_must_be_exact_lines_with_lf_endings(self):
+        text = compose_redirects(self.KEPT, self.LINES)
+        for damaged in (
+            text.replace("\n", "\r\n"),
+            text.replace(ALIAS_BLOCK_START, " " + ALIAS_BLOCK_START),
+            text.replace(ALIAS_BLOCK_END, ALIAS_BLOCK_END + " "),
+            text.replace(ALIAS_BLOCK_END, ALIAS_BLOCK_END + "\r"),
+            ALIAS_BLOCK_END + "\n" + ALIAS_BLOCK_START + "\n",
+            text + text,
+        ):
+            with self.subTest(damaged=damaged[:40]), self.assertRaisesRegex(ValueError, "damaged"):
+                split_redirects(damaged)
+        self.assertEqual(split_redirects(""), (None, ""))
+        self.assertEqual(split_redirects("/a /b 301\r\n"), (None, "/a /b 301\r\n"))
+        # The block ending the file, with or without a last line ending, leaves nothing over.
+        bare = f"{ALIAS_BLOCK_START}\n/a /b 308\n{ALIAS_BLOCK_END}"
+        self.assertEqual(split_redirects(bare), (("/a /b 308",), ""))
+        self.assertEqual(split_redirects(bare + "\n"), (("/a /b 308",), ""))
+
+    def test_only_plain_exact_lines_may_be_generated(self):
+        for line in (
+            "/a /b",
+            "/a  /b 308",
+            " /a /b 308",
+            "/a\t/b\t308",
+            "/a /b 308\n/c /d 308",
+            "/a/* /b/:splat 308",
+            "/a/:name /b 308",
+            "a /b 308",
+            "/a /b permanent",
+            ALIAS_BLOCK_END,
+            "# comment",
+            "",
+        ):
+            with self.subTest(line=line), self.assertRaisesRegex(ValueError, "Not a generated"):
+                compose_redirects(self.KEPT, (line,))
+
+    def test_a_generated_line_may_not_answer_before_a_wildcard_line(self):
+        # /songs/about would be answered by /songs/* today; a static line above it would
+        # take that request away without anyone deciding so.
+        for line, pattern in (
+            ("/songs/about.html /songs/about 308", "/songs/*"),
+            ("/songs/ /songs 308", "/songs/*"),
+            ("/item/7/ /item/7 308", "/item/:id/"),
+        ):
+            kept = f"{pattern} /en/songs/:splat 301\n"
+            with self.subTest(line=line), self.assertRaisesRegex(ValueError, "wildcard line"):
+                compose_redirects(kept, (line,))
+        compose_redirects("/songs/* /en/songs/:splat 301\n", ("/songs /en/songs/ 308",))
+
+    def test_repeated_sources_and_too_many_lines_are_refused(self):
+        with self.assertRaisesRegex(ValueError, "written twice"):
+            compose_redirects("/index.html /elsewhere 301\n", self.LINES)
+        with self.assertRaisesRegex(ValueError, r"written twice: \['/a'\]"):
+            compose_redirects("", ("/a /b 308", "/a /c 308"))
+        many = tuple(f"/page-{number} /target 308" for number in range(MAX_STATIC_REDIRECTS))
+        compose_redirects("/songs/* /en/songs/:splat 301\n# a comment\n", many)
+        with self.assertRaisesRegex(ValueError, "exceed the limits"):
+            compose_redirects("/one /more 301\n", many)
+        wild = "".join(f"/w{number}/* /t/:splat 301\n" for number in range(101))
+        with self.assertRaisesRegex(ValueError, "exceed the limits"):
+            compose_redirects(wild, ())
+
+    def test_line_length_and_line_endings_hold_for_the_whole_file(self):
+        # Two 100-character non-Latin slugs make a redirect the host would not accept.
+        long_slug = "/en/songs/" + "%E6%97%A5" * 100 + "/"
+        ledger = f"{long_slug} {long_slug} 301\n"
+        self.assertGreater(len(ledger), 1000)
+        with self.assertRaisesRegex(ValueError, "longer than the host accepts"):
+            compose_redirects(ledger, self.LINES)
+        exact = "/a " + "/" + "b" * 992 + " 301"
+        self.assertEqual(len(exact), 1000)
+        compose_redirects(exact + "\n", self.LINES)
+        with self.assertRaisesRegex(ValueError, "longer than the host accepts"):
+            compose_redirects("/a /" + "b" * 993 + " 301\n", self.LINES)
+        with self.assertRaisesRegex(ValueError, "longer than the host accepts"):
+            compose_redirects("", ("/x /" + "y" * 1000 + " 308",))
+        with self.assertRaisesRegex(ValueError, "LF line endings"):
+            compose_redirects("/a /b 301\r\n", self.LINES)
+        # Without a block the file is returned exactly as it was given.
+        self.assertEqual(
+            compose_redirects("/a /b 301\r\n" + ledger, None), "/a /b 301\r\n" + ledger
+        )
 
 
 class ZoneRuleTests(unittest.TestCase):

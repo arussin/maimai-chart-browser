@@ -249,6 +249,28 @@ def prepare(args):
             "Analytics allowance is missing from " + name,
         )
 
+    # A catalog release may add redirect lines of its own, and carries the generated block of
+    # alternative page addresses forward unchanged when the live release has one.
+    redirects = tool.release_redirects(
+        planned.get("_redirects"),
+        raw_file(base / "public" / "_redirects") if "_redirects" in prior else None,
+        prior.keys() | planned.keys(),
+        add=False,
+        kept_may_change=True,
+    )
+    carried_block = redirects is not None and redirects != planned.get("_redirects")
+    if redirects is not None:
+        planned["_redirects"] = redirects
+    redirects_diff = (
+        tool.text_diff(
+            raw_file(base / "public" / "_redirects") if "_redirects" in prior else b"",
+            planned["_redirects"],
+            "_redirects",
+        )
+        if "_redirects" in planned
+        else ""
+    )
+
     # Lay the plan over the live release. Content-addressed paths can never change bytes.
     for name, body in planned.items():
         relative(name)
@@ -306,8 +328,12 @@ def prepare(args):
             "documents_and_resource_list_with_analytics_allowance": len(policy_documents),
             "shell_copy_renamed": {"from": old_shell_copy, "to": shell_copy},
             "export_artwork_added": len(added_media),
+            # The pipeline never writes the generated block of alternative page addresses;
+            # it is carried forward, unchanged, from the live release.
+            "redirects_generated_block_carried": carried_block,
             "everything_else": "byte-identical",
         },
+        "redirects_diff": redirects_diff,
         "previous_paths_kept_beyond_plan": dict(
             collections.Counter(area(name) for name in kept).most_common()
         ),

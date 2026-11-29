@@ -17,10 +17,12 @@ Catalog bytes and the complete production manifest come from the verified base
 ``public`` tree, which may advertise many catalogs. Intermediate one-catalog
 resource snapshots are not published when sealing to that complete manifest.
 
-Header changes require --allow-headers-change; sitemap changes require an explicit
---release-date. Dates are finalized against the preceding public tree after the
-production reseal. Receipts have no generation timestamp; the clock is used only
-to enforce the real hosting evidence's existing one-hour freshness gate.
+Header changes require --allow-headers-change; a changed _redirects requires
+--allow-redirects-change, which is also how the generated block of alternative page
+addresses is first added; sitemap changes require an explicit --release-date. Dates
+are finalized against the preceding public tree after the production reseal.
+Receipts have no generation timestamp; the clock is used only to enforce the real
+hosting evidence's existing one-hour freshness gate.
 
 It never uploads, deploys, changes an account or deletes anything. It refuses to
 write into an existing release folder. Run with ``-B``.
@@ -57,7 +59,9 @@ DATA = (
     "media/",
 )
 IMMUTABLE = (*DATA, "browser/", "browser-resources/")
-PRESERVED = ("manifest.json", "permalinks.json", "_redirects", "robots.txt")
+# _redirects is guarded separately: its hand-kept lines are preserved by release_redirects,
+# and any change to the file needs --allow-redirects-change.
+PRESERVED = ("manifest.json", "permalinks.json", "robots.txt")
 BRAND_INPUTS = ("favicon.ico", "og-image.png")
 SHELL_INPUTS = (
     "challenge-review.html",
@@ -436,7 +440,72 @@ def finalize_sitemap_dates(pending, plan_assets, previous_public, release_date):
     pending.update({name: body for name, body in comparable.items() if name.startswith("sitemap")})
 
 
-def metadata_changes(pending, prior, base_public, *, allow_headers_change, release_date):
+def release_redirects(planned, previous, names, *, add, kept_may_change):
+    """This release's _redirects: the planner's lines plus the generated alias block.
+
+    The block holds one permanent redirect for each alternative form of a page outside the
+    language folders. It is written when the previous release has one or ``add`` asks for
+    it, always from the release's complete file list, so it cannot fall behind the pages.
+    That list is checked for two files claiming one address on every release, block or no
+    block. ``planned`` is None when the planner wrote no _redirects; the result is None
+    when this release then has nothing to write, and the published file stays as it is.
+    """
+    from maimai_intelligence.hosting_addresses import (
+        alias_lines,
+        compose_redirects,
+        page_addresses,
+        redirect_lines,
+        split_redirects,
+    )
+    from maimai_intelligence.public_routes import ROUTE_MODEL
+
+    pages = page_addresses(names, ROUTE_MODEL)
+    old_block, old_rest = (None, None)
+    if previous is not None:
+        old_block, old_rest = split_redirects(previous.decode("utf-8"))
+        # Generated lines that lost their markers would otherwise be taken for hand-kept
+        # lines, or dropped by a catalog release that writes its own.
+        require(
+            old_block is not None or not set(alias_lines(pages)) & set(old_rest.split("\n")),
+            "The published _redirects holds generated lines without their markers",
+        )
+    if planned is None:
+        # The planner writes no _redirects for a catalog without song pages. The published
+        # lines stay, and a block still has to follow the file list.
+        rest = old_rest
+    else:
+        block, rest = split_redirects(planned.decode("utf-8"))
+        require(block is None, "The planner wrote a generated redirect block")
+        require(
+            kept_may_change or previous is None or rest == old_rest,
+            "Production redirect lines changed",
+        )
+    if not add and old_block is None:
+        return planned
+    # Lines are generated, and their limits applied, only for a release that carries them.
+    lines = redirect_lines(pages)
+    # A catalog release has no opt-in, so there the block may be carried but not altered.
+    require(
+        not kept_may_change or old_block is None or old_block == lines,
+        "Alternative page addresses changed; use an interface release to rewrite _redirects",
+    )
+    return compose_redirects(rest or "", lines).encode()
+
+
+def text_diff(old, new, name):
+    return "".join(
+        difflib.unified_diff(
+            old.decode("utf-8").splitlines(keepends=True),
+            new.decode("utf-8").splitlines(keepends=True),
+            fromfile="previous/" + name,
+            tofile="candidate/" + name,
+        )
+    )
+
+
+def metadata_changes(
+    pending, prior, base_public, *, allow_headers_change, release_date, allow_redirects_change=False
+):
     """Enforce immutable bytes and explicit metadata opt-ins; describe final dates."""
     from maimai_intelligence.sitemap_dates import validate_release_date
 
@@ -448,18 +517,18 @@ def metadata_changes(pending, prior, base_public, *, allow_headers_change, relea
                 fingerprint(body) == prior[name],
                 "Immutable bytes or production metadata changed: " + name,
             )
-    headers_diff = ""
-    if "_headers" in pending and fingerprint(pending["_headers"]) != prior.get("_headers"):
-        require(allow_headers_change, "_headers changed; pass --allow-headers-change")
-        old = raw_file(base_public / "_headers") if "_headers" in prior else b""
-        headers_diff = "".join(
-            difflib.unified_diff(
-                old.decode("utf-8").splitlines(keepends=True),
-                pending["_headers"].decode("utf-8").splitlines(keepends=True),
-                fromfile="previous/_headers",
-                tofile="candidate/_headers",
-            )
-        )
+    diffs = {}
+    for name, allowed in (
+        ("_headers", allow_headers_change),
+        ("_redirects", allow_redirects_change),
+    ):
+        diffs[name] = ""
+        if name in pending and fingerprint(pending[name]) != prior.get(name):
+            option = "--allow-" + name[1:] + "-change"
+            require(allowed, name + " changed; pass " + option)
+            old = raw_file(base_public / name) if name in prior else b""
+            diffs[name] = text_diff(old, pending[name], name)
+    headers_diff = diffs["_headers"]
     namespace = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
 
     def entries(raw):
@@ -512,8 +581,10 @@ def metadata_changes(pending, prior, base_public, *, allow_headers_change, relea
         }
     return {
         "allow_headers_change": allow_headers_change,
+        "allow_redirects_change": allow_redirects_change,
         "release_date": release_date,
         "headers_diff": headers_diff,
+        "redirects_diff": diffs["_redirects"],
         "sitemaps": sitemaps,
     }
 
@@ -641,12 +712,23 @@ def prepare(args):
     pending.update({name: plan.assets[name] for name in extra_media})
     pending["manifest.json"] = raw_file(base / "public" / "manifest.json")
     finalize_sitemap_dates(pending, plan.assets, base / "public", args.release_date)
+    allow_redirects_change = getattr(args, "allow_redirects_change", False)
+    redirects = release_redirects(
+        pending.get("_redirects"),
+        raw_file(base / "public" / "_redirects") if "_redirects" in prior else None,
+        prior.keys() | pending.keys(),
+        add=allow_redirects_change,
+        kept_may_change=False,
+    )
+    if redirects is not None:
+        pending["_redirects"] = redirects
     metadata = metadata_changes(
         pending,
         prior,
         base / "public",
         allow_headers_change=args.allow_headers_change,
         release_date=args.release_date,
+        allow_redirects_change=allow_redirects_change,
     )
     delta = {name: body for name, body in pending.items() if fingerprint(body) != prior.get(name)}
     rows = {**prior, **{name: fingerprint(body) for name, body in delta.items()}}
@@ -763,6 +845,12 @@ def main():
         "--allow-headers-change",
         action="store_true",
         help="Explicitly permit a recorded _headers diff",
+    )
+    parser.add_argument(
+        "--allow-redirects-change",
+        action="store_true",
+        help="Explicitly permit a recorded _redirects diff. Where the previous release has "
+        "no generated block of alternative page addresses, this adds it",
     )
     parser.add_argument(
         "--release-date", help="Explicit YYYY-MM-DD; required whenever any sitemap changes"
