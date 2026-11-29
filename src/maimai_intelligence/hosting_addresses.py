@@ -83,20 +83,108 @@ def page_addresses(filenames: Iterable[str], routes: PublicRouteModel) -> tuple[
     return tuple(pages)
 
 
-def redirect_lines(pages: Iterable[PageAddress]) -> tuple[str, ...]:
-    """Exact ``_redirects`` lines that keep the aliases of unrouted pages permanent."""
-    lines = tuple(
+def alias_lines(pages: Iterable[PageAddress]) -> tuple[str, ...]:
+    """One permanent redirect for each alternative form of every unrouted page."""
+    return tuple(
         f"{alias} {page.canonical} {PERMANENT}"
         for page in pages
         if not page.routed
         for alias in page.aliases
     )
+
+
+def redirect_lines(pages: Iterable[PageAddress]) -> tuple[str, ...]:
+    """Exact ``_redirects`` lines that keep the aliases of unrouted pages permanent."""
+    lines = alias_lines(pages)
     if len(lines) > MAX_STATIC_REDIRECTS:
         raise ValueError(f"{len(lines)} redirect lines exceed the limit of {MAX_STATIC_REDIRECTS}")
     for line in lines:
         if len(line) > MAX_REDIRECT_LINE_CHARACTERS or len(line.split(" ")) != 3:
             raise ValueError(f"Redirect line cannot be written safely: {line[:120]}")
     return lines
+
+
+# The generated lines sit between these two comment lines at the top of _redirects, so they
+# can be told apart from the hand-kept lines and replaced as a whole. Cloudflare reads a
+# line starting with # as a comment, and asks for static lines before wildcard ones.
+ALIAS_BLOCK_START = "# Alternative page addresses, generated from the file list. Do not edit."
+ALIAS_BLOCK_END = "# End of generated alternative page addresses."
+MAX_DYNAMIC_REDIRECTS = 100
+_DAMAGED = "The generated block in _redirects is damaged"
+
+
+def split_redirects(text: str) -> tuple[tuple[str, ...] | None, str]:
+    """The generated block of a ``_redirects`` file, if it has one, and the rest of it.
+
+    The markers must be exact lines with LF endings, the first of them the file's first
+    line. Anything that only resembles them is refused, not read as "no block".
+    """
+    lines = text.split("\n")
+    loose = [line.strip() for line in lines]
+    if ALIAS_BLOCK_START not in loose and ALIAS_BLOCK_END not in loose:
+        return None, text
+    exact = (lines.count(ALIAS_BLOCK_START), lines.count(ALIAS_BLOCK_END))
+    resembling = (loose.count(ALIAS_BLOCK_START), loose.count(ALIAS_BLOCK_END))
+    if exact != (1, 1) or resembling != (1, 1) or lines[0] != ALIAS_BLOCK_START or "\r" in text:
+        raise ValueError(_DAMAGED)
+    end = lines.index(ALIAS_BLOCK_END)
+    return tuple(lines[1:end]), "\n".join(lines[end + 1 :])
+
+
+def _source_matches(pattern: str, path: str) -> bool:
+    """Whether a wildcard or placeholder source in ``_redirects`` would match a path."""
+    parts = re.split(r"(\*|:[A-Za-z]\w*)", pattern)
+    expression = "".join(
+        ".*" if part == "*" else "[^/]+" if part.startswith(":") else re.escape(part)
+        for part in parts
+    )
+    return re.fullmatch(expression, path) is not None
+
+
+def compose_redirects(rest: str, generated: Iterable[str] | None) -> str:
+    """A ``_redirects`` file: the generated block first, when there is one, then the rest.
+
+    With no block the rest is returned exactly as given. With one, the whole file is held
+    to the host's rules: LF endings, the limits on lines, no source written twice, and no
+    generated line that would answer before a wildcard line that answers its address today.
+    """
+    if split_redirects(rest)[0] is not None:
+        raise ValueError("The hand-kept part of _redirects already holds a generated block")
+    if generated is None:
+        return rest
+    if "\r" in rest:
+        raise ValueError("_redirects must use LF line endings")
+    block = tuple(generated)
+    for line in block:
+        parts = line.split(" ")
+        if (
+            len(parts) != 3
+            or not all(parts)
+            or any(char in line for char in "\r\n\t#*")
+            or not parts[0].startswith("/")
+            or ":" in parts[0]
+            or not parts[2].isdigit()
+        ):
+            raise ValueError(f"Not a generated redirect line: {line[:80]!r}")
+    written = [line.split("#", 1)[0] for line in rest.split("\n")]
+    kept = [line.split() for line in written if line.strip()]
+    sources = [line.split(" ", 1)[0] for line in block]
+    repeated = {source for source in sources if sources.count(source) > 1}
+    repeated |= set(sources) & {parts[0] for parts in kept}
+    if repeated:
+        raise ValueError(f"A redirect source is written twice: {sorted(repeated)[:3]}")
+    wildcards = [parts[0] for parts in kept if "*" in parts[0] or ":" in parts[0]]
+    for source in sources:
+        for pattern in wildcards:
+            if _source_matches(pattern, source):
+                raise ValueError(f"{source} would answer before the wildcard line {pattern}")
+    static = len(block) + len(kept) - len(wildcards)
+    if static > MAX_STATIC_REDIRECTS or len(wildcards) > MAX_DYNAMIC_REDIRECTS:
+        raise ValueError("_redirects would exceed the limits on redirect lines")
+    if any(len(line.strip()) > MAX_REDIRECT_LINE_CHARACTERS for line in (*block, *written)):
+        raise ValueError("A redirect line is longer than the host accepts")
+    # The hand-kept part follows the block byte for byte.
+    return "\n".join((ALIAS_BLOCK_START, *block, ALIAS_BLOCK_END)) + "\n" + rest
 
 
 @dataclass(frozen=True)

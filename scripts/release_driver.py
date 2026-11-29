@@ -7,7 +7,6 @@ deployment observations and approval are supplied explicitly, never fetched.
 from __future__ import annotations
 
 import argparse
-import difflib
 import json
 import re
 import subprocess
@@ -90,6 +89,7 @@ def validate_spec(spec):
             "export_artwork_source",
             "release_date",
             "allow_headers_change",
+            "allow_redirects_change",
             "allow_invitation_change",
         }
         if kind == "interface"
@@ -107,7 +107,7 @@ def validate_spec(spec):
         and spec["preview_branch"] != "main",
         "Preview branch must differ from main",
     )
-    for name in ("allow_headers_change", "allow_invitation_change"):
+    for name in ("allow_headers_change", "allow_redirects_change", "allow_invitation_change"):
         tool.require(type(spec.get(name, False)) is bool, "Opt-ins must be JSON booleans")
     for name in (
         "source",
@@ -142,8 +142,12 @@ def summarize(base, release, prior, rows):
     for name in rows.keys() & prior.keys():
         if name.startswith(tool.IMMUTABLE):
             tool.require(rows[name] == prior[name], "Immutable published bytes changed: " + name)
-    old_headers = tool.raw_file(base / "public/_headers") if "_headers" in prior else b""
-    new_headers = tool.raw_file(release / "public/_headers") if "_headers" in rows else b""
+
+    def diff(name):
+        old = tool.raw_file(base / "public" / name) if name in prior else b""
+        new = tool.raw_file(release / "public" / name) if name in rows else b""
+        return tool.text_diff(old, new, name)
+
     dates = {}
     for name in sorted(rows):
         if name.startswith("sitemap") and name.endswith(".xml"):
@@ -166,14 +170,8 @@ def summarize(base, release, prior, rows):
         "removed_files": removed,
         "changed_pages": [name for name in changed if name.endswith(".html")],
         "added_pages": [name for name in added if name.endswith(".html")],
-        "headers_diff": "".join(
-            difflib.unified_diff(
-                old_headers.decode().splitlines(keepends=True),
-                new_headers.decode().splitlines(keepends=True),
-                fromfile="previous/_headers",
-                tofile="candidate/_headers",
-            )
-        ),
+        "headers_diff": diff("_headers"),
+        "redirects_diff": diff("_redirects"),
         "sitemap_dates": dates,
     }
 
@@ -187,6 +185,7 @@ def prepare(spec_path):
             "export_artwork_source": None,
             "release_date": None,
             "allow_headers_change": False,
+            "allow_redirects_change": False,
             "allow_invitation_change": False,
             **spec,
         }
@@ -223,6 +222,7 @@ def prepare(spec_path):
                 },
                 "files": summary["files"],
                 "headers_diff": summary["headers_diff"],
+                "redirects_diff": summary["redirects_diff"],
                 "sitemap_dates": summary["sitemap_dates"],
                 "file_lists": str(release / "review-summary.json"),
             },
