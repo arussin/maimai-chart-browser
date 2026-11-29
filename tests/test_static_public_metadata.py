@@ -177,6 +177,13 @@ class StaticMetadataTests(unittest.TestCase):
         # search results. The rule names that one hostname, so the canonical site is untouched.
         self.assertEqual(blocks["https://maimai-party.pages.dev/*"], ["X-Robots-Tag: noindex"])
         self.assertFalse(any(row.startswith("X-Robots-Tag") for row in blocks["/*"]))
+        # Every answer may be read from another origin, on whichever host serves it: the
+        # header is given once, by the rule for every path and by no other rule.
+        allow = "Access-Control-Allow-Origin: *"
+        self.assertEqual([p for p, rows in blocks.items() if allow in rows], ["/*"])
+        self.assertEqual(
+            sum(row.startswith("Access-Control-") for row in sum(blocks.values(), [])), 1
+        )
         hosts = [pattern for pattern in blocks if not pattern.startswith("/")]
         self.assertEqual(hosts, ["https://maimai-party.pages.dev/*"])
         self.assertRegex(HOSTING_PROJECT_HOSTNAME, r"^[a-z0-9-]+\.pages\.dev$")
@@ -204,6 +211,10 @@ class StaticMetadataTests(unittest.TestCase):
         self.assertEqual(header_rules(headers, "maimai.party"), everywhere)
         project = header_rules(headers, HOSTING_PROJECT_HOSTNAME)
         self.assertEqual(expected_headers(project, "/")["x-robots-tag"], ["noindex"])
+        for path in ("/", "/en/songs/fixture/", "/media/cover.webp", "/support", "/missing"):
+            self.assertEqual(
+                expected_headers(everywhere, path)["access-control-allow-origin"], ["*"], path
+            )
         self.assertEqual(
             expected_headers(project, "/support")["x-robots-tag"], ["noindex, nofollow", "noindex"]
         )
