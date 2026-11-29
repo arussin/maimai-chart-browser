@@ -585,7 +585,8 @@ def _prepare_browser_shell(source: Path) -> dict[str, bytes]:
         b"  Permissions-Policy: payment=(self "
         b'"https://checkout.stripe.com" "https://js.stripe.com" "https://hooks.stripe.com")\n'
         # The hosting project's own address serves the same pages as the canonical site.
-        # A rule written for one hostname applies there only, so only one copy is indexed.
+        # A rule written for one hostname applies there only, which keeps that copy out of
+        # search results without touching the canonical site.
         + f"https://{HOSTING_PROJECT_HOSTNAME}/*\n  X-Robots-Tag: noindex\n".encode()
     )
     return pending

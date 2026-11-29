@@ -8,7 +8,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, urlsplit
 
 from maimai_intelligence import public_routes
 from maimai_intelligence.hosting_addresses import page_addresses, redirect_lines
@@ -23,6 +23,7 @@ from scripts.hosting_cases import (
     expected_headers,
     header_rules,
     inventory_of,
+    ruled_headers,
 )
 
 ROUTES = public_routes.ROUTE_MODEL
@@ -104,7 +105,7 @@ class StaticHost:
         self.alias_status = 308 if permanent else 307
         self.missing_cache = missing_cache
         self.lines = [line.split() for line in files["_redirects"].decode().splitlines() if line]
-        self.rules = header_rules(files["_headers"].decode())
+        self.rules = header_rules(files["_headers"].decode(), urlsplit(origin).hostname)
         self.extra_headers = []
 
     def _legacy(self, path):
@@ -227,6 +228,21 @@ class HeaderRuleTests(unittest.TestCase):
         self.assertEqual(expected_headers(rules, "/media/a/b.webp")["cache-control"], [IMMUTABLE])
         self.assertNotIn("cache-control", expected_headers(rules, "/media"))
         self.assertNotIn("x-robots-tag", expected_headers(rules, "/anything"))
+        self.assertEqual(ruled_headers(rules, "/anything")["x-robots-tag"], [])
+        # On the hostname a rule names, that rule applies as its path, in its place in the file.
+        named = header_rules(HEADERS, "preview.example")
+        self.assertEqual(len(named), len(rules) + 1)
+        self.assertEqual(expected_headers(named, "/anything")["x-robots-tag"], ["noindex"])
+        self.assertEqual(header_rules(HEADERS, "other.example"), rules)
+        for pattern in (
+            "https://*.example/*",
+            "https://:project.pages.dev/*",
+            "http://preview.example/*",
+            "preview.example/*",
+            "https://preview.example:8443/*",
+        ):
+            with self.subTest(pattern=pattern), self.assertRaisesRegex(ValueError, "Unsupported"):
+                header_rules(f"{pattern}\n  X-A: b\n")
         detached = header_rules("/*\n  X-A: one\n/b\n  ! X-A\n/c/:name\n  X-C: yes\n")
         self.assertEqual(expected_headers(detached, "/b"), {})
         self.assertEqual(expected_headers(detached, "/c/d"), {"x-a": ["one"], "x-c": ["yes"]})
@@ -276,7 +292,11 @@ class CaseGenerationTests(unittest.TestCase):
         self.assertEqual(configuration["expect"]["status"], 404)
         self.assertEqual(self.document["inventory"]["pages"], 20)
         self.assertEqual(self.document["inventory"]["routed_pages"], 15)
-        self.assertEqual(self.document["schema"], "maimai-hosting-cases/2")
+        self.assertEqual(self.document["schema"], "maimai-hosting-cases/3")
+        # No rule gives an ordinary file X-Robots-Tag, so its absence is expected too.
+        self.assertEqual(media["x-robots-tag"], [])
+        self.assertEqual(support["x-robots-tag"], [])
+        self.assertEqual(self.document["headers_text"], HEADERS)
 
     def test_alias_cases_cover_every_form_in_the_sweep_and_each_language_in_the_sample(self):
         pages = page_addresses(self.files, ROUTES)
@@ -423,7 +443,8 @@ class ComparisonTests(unittest.TestCase):
         return compare_hosting.select_cases(self.document, name)
 
     def check(self, host, name=SWEEP):
-        return compare_hosting.check_rows(self.selected(name), host.run(self.document, name))
+        run = host.run(self.document, name)
+        return compare_hosting.check_rows(self.selected(name), run, self.document["headers_text"])
 
     def pair(self, old, new):
         runs = old.run(self.document, SAMPLE), new.run(self.document, SAMPLE)
@@ -436,6 +457,35 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(self.check(self.faithful()), [])
         self.assertEqual(self.check(self.faithful(), SAMPLE), [])
         self.assertEqual(self.pair(self.faithful(), self.faithful()), [])
+
+    def test_a_rule_for_one_hostname_is_required_there_and_refused_everywhere_else(self):
+        text = self.document["headers_text"]
+        cases = self.selected(SWEEP)
+        named = StaticHost(self.files, origin="https://preview.example", missing_cache="no-store")
+        run = named.run(self.document, SWEEP)
+        # On the named host the rule's header is part of what the release determines.
+        self.assertEqual(compare_hosting.check_rows(cases, run, text), [])
+        # Without the file, a check only knows what every host must send.
+        self.assertEqual(types(compare_hosting.check_rows(cases, run)), ["header:x-robots-tag"])
+        # The named host not sending it fails.
+        silent = self.faithful()
+        silent.origin = "https://preview.example"
+        found = compare_hosting.check_rows(cases, silent.run(self.document, SWEEP), text)
+        self.assertEqual(types(found), ["header:x-robots-tag"])
+        self.assertEqual(
+            {(tuple(d.expected), tuple(d.actual)) for d in found}, {(("noindex",), ())}
+        )
+        # Any other host sending it fails: the header must not reach the main site.
+        leaking = self.faithful()
+        leaking.extra_headers = [["x-robots-tag", "noindex"]]
+        found = self.check(leaking)
+        self.assertEqual(types(found), ["header:x-robots-tag"])
+        self.assertEqual(
+            {(tuple(d.expected), tuple(d.actual)) for d in found}, {((), ("noindex",))}
+        )
+        # A missing address keeps its forced no-store on the named host as well.
+        missing = [d for d in compare_hosting.check_rows(cases, run, text) if d.group == "missing"]
+        self.assertEqual(missing, [])
 
     def test_an_unknown_or_empty_set_is_an_error_not_a_pass(self):
         for name in ("smple", None, ""):

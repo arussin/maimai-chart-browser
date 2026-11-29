@@ -22,6 +22,7 @@ from collections.abc import Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from maimai_intelligence.hosting_addresses import (
     PERMANENT,
@@ -32,7 +33,7 @@ from maimai_intelligence.hosting_addresses import (
 )
 from maimai_intelligence.route_model import PublicRouteModel
 
-SCHEMA = "maimai-hosting-cases/2"
+SCHEMA = "maimai-hosting-cases/3"
 SWEEP = "sweep"
 SAMPLE = "sample"
 # Read by the host as configuration and never served.
@@ -41,6 +42,8 @@ QUERY = "?source=comparison&n=1"
 ENCODINGS = ("br", "gzip", "zstd", "identity")
 NOT_FOUND_PAGE = "404.html"
 LONG_LIFETIME_SECONDS = 3600
+# Headers a static host sends only when a rule says so.
+RULE_ONLY_HEADERS = ("x-robots-tag",)
 
 Inventory = Mapping[str, Mapping[str, Any]]
 HeaderRules = tuple[tuple[str, tuple[tuple[str, str], ...]], ...]
@@ -67,8 +70,13 @@ def inventory_of(public: Path) -> dict[str, dict[str, Any]]:
         }
 
 
-def header_rules(headers_text: str) -> HeaderRules:
-    """The rules of a ``_headers`` file that apply on any host, in file order."""
+def header_rules(headers_text: str, host: str | None = None) -> HeaderRules:
+    """The rules of a ``_headers`` file that apply on one host, in file order.
+
+    A rule written as a path applies everywhere. A rule written as a full address applies
+    to that hostname only: it is included, as its path, when ``host`` is that hostname, and
+    left out otherwise. With no host, only what every host must send is returned.
+    """
     rules: list[tuple[str, list[tuple[str, str]]]] = []
     current: list[tuple[str, str]] | None = None
     for line in headers_text.splitlines():
@@ -76,10 +84,20 @@ def header_rules(headers_text: str) -> HeaderRules:
             continue
         if not line[0].isspace():
             current = []
-            # A rule written as a full address applies to one hostname only, so it is not
-            # part of what every host must send.
-            if line.strip().startswith("/"):
-                rules.append((line.strip(), current))
+            pattern = line.strip()
+            if pattern.startswith("/"):
+                rules.append((pattern, current))
+                continue
+            address = urlsplit(pattern)
+            # A wildcard or placeholder in the hostname would need the host's own matcher.
+            if (
+                address.scheme != "https"
+                or not address.hostname
+                or address.netloc.strip("abcdefghijklmnopqrstuvwxyz0123456789.-")
+            ):
+                raise ValueError(f"Unsupported _headers rule: {pattern}")
+            if address.hostname == host:
+                rules.append((address.path or "/", current))
             continue
         if current is None:
             raise ValueError(f"Header line before any rule: {line.strip()}")
@@ -115,6 +133,19 @@ def expected_headers(rules: HeaderRules, path: str) -> dict[str, list[str]]:
             else:
                 out.setdefault(name, []).append(value)
     return out
+
+
+def ruled_headers(rules: HeaderRules, path: str) -> dict[str, list[str]]:
+    """What one path must send: its rules' headers, and nothing for a rule-only header.
+
+    A static host never sends ``X-Robots-Tag`` by itself, so on a path no rule gives it to,
+    its absence is part of the expectation. (A preview or version address that adds its own
+    then shows as a difference, to be accepted by name.)
+    """
+    sent = expected_headers(rules, path)
+    for name in RULE_ONLY_HEADERS:
+        sent.setdefault(name, [])
+    return sent
 
 
 def cached_folders(rules: HeaderRules) -> tuple[str, ...]:
@@ -197,8 +228,13 @@ class _Cases:
             row["conditional"] = True
         if expect:
             # Whatever the status, the answer carries the headers _headers gives its path.
-            sent = expected_headers(self.rules, path.split("?", 1)[0])
-            row["expect"] = {**expect, "headers": {**sent, **expect.get("headers", {})}}
+            # These are the values for a host no rule names; a check against a named host
+            # works them out again from the file, keeping the forced ones.
+            forced = expect.get("headers", {})
+            sent = ruled_headers(self.rules, path.split("?", 1)[0])
+            row["expect"] = {**expect, "headers": {**sent, **forced}}
+            if forced:
+                row["expect"]["forced_headers"] = dict(forced)
         self.rows.append(row)
 
 
@@ -423,5 +459,7 @@ def build_cases(
             "strata": sorted(strata),
         },
         "counts": {name: dict(sorted(group.items())) for name, group in sorted(counts.items())},
+        # Kept whole so a check can apply the rules written for the host it is checking.
+        "headers_text": headers_text,
         "cases": cases.rows,
     }
