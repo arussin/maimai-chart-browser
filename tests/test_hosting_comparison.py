@@ -330,6 +330,15 @@ class CaseGenerationTests(unittest.TestCase):
         upper = [path for path in legacy if path.startswith("/zh-Hans/") and "?" not in path]
         self.assertEqual(legacy[upper[0]]["location"], "/zh-hans/" + upper[0][len("/zh-Hans/") :])
         self.assertNotIn("expect", self.cases["legacy:no-slash GET /en/songs/old-000000000009"])
+        # Even when the first page in order has a non-Latin address, a plain one is asked too.
+        first = dict(self.files)
+        first["en/songs/0日本-000000000004/index.html"] = b"<title>first in order</title>"
+        asked = [
+            case["path"]
+            for case in cases_for(first)["cases"]
+            if case["name"].startswith("legacy:line GET /songs/")
+        ]
+        self.assertEqual([("%" in path) for path in asked], [False, True])
 
         generated = "\n".join(redirect_lines(page_addresses(self.files, ROUTES))) + "\n"
         with_lines = cases_for(release(generated))

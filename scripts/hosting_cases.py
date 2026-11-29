@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Iterable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -45,20 +46,25 @@ Inventory = Mapping[str, Mapping[str, Any]]
 HeaderRules = tuple[tuple[str, tuple[tuple[str, str], ...]], ...]
 
 
+def _fingerprint(path: Path) -> dict[str, Any]:
+    digest = hashlib.sha256()
+    size = 0
+    with path.open("rb") as handle:
+        while chunk := handle.read(1 << 20):
+            digest.update(chunk)
+            size += len(chunk)
+    return {"bytes": size, "sha256": digest.hexdigest()}
+
+
 def inventory_of(public: Path) -> dict[str, dict[str, Any]]:
     """Size and SHA-256 of every file under a release's public folder."""
-    rows: dict[str, dict[str, Any]] = {}
-    for path in sorted(public.rglob("*")):
-        if not path.is_file():
-            continue
-        digest = hashlib.sha256()
-        size = 0
-        with path.open("rb") as handle:
-            while chunk := handle.read(1 << 20):
-                digest.update(chunk)
-                size += len(chunk)
-        rows[path.relative_to(public).as_posix()] = {"bytes": size, "sha256": digest.hexdigest()}
-    return rows
+    paths = sorted(path for path in public.rglob("*") if path.is_file())
+    # Reading tens of thousands of files is mostly waiting, so several are read at once.
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        rows = pool.map(_fingerprint, paths)
+        return {
+            path.relative_to(public).as_posix(): row for path, row in zip(paths, rows, strict=True)
+        }
 
 
 def header_rules(headers_text: str) -> HeaderRules:
@@ -226,9 +232,10 @@ def _legacy_examples(
     ]
     if not rests:
         raise ValueError(f"No published page exercises the redirect line {source} {target}")
-    # One plain address and, where there is one, one that needs percent-encoding.
-    chosen = dict.fromkeys([rests[0], *[rest for rest in rests if "%" in rest][:1]])
-    return [(source[:-1] + rest, prefix + rest) for rest in chosen]
+    # One plain address and one that needs percent-encoding, where the release has each.
+    plain = [rest for rest in rests if "%" not in rest][:1]
+    encoded = [rest for rest in rests if "%" in rest][:1]
+    return [(source[:-1] + rest, prefix + rest) for rest in (*plain, *encoded)]
 
 
 def build_cases(

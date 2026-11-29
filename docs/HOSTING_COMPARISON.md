@@ -56,8 +56,8 @@ Run from the repository root with the project environment
 outputs to a DevCache work folder, not into the source tree.
 
 ```powershell
-# 1. Cases for one release. The folder is always hashed (about nine minutes for 2 GB);
-#    --inventory adds a cross-check against the release's recorded inventory.
+# 1. Cases for one release. The folder is always hashed; --inventory adds a cross-check
+#    against the release's recorded inventory.
 python -m scripts.compare_hosting cases --public <release>\public `
   --inventory <release>\inventory.json.gz --output <work>\cases.json
 
