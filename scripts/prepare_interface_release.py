@@ -492,6 +492,14 @@ def release_redirects(planned, previous, names, *, add, kept_may_change):
     return compose_redirects(rest or "", lines).encode()
 
 
+def require_unchanged_headers(planned, prior):
+    """A catalog release has no opt-in for _headers, so there the file may not change."""
+    require(
+        "_headers" not in planned or fingerprint(planned["_headers"]) == prior.get("_headers"),
+        "_headers changed; publish it in an interface release with --allow-headers-change first",
+    )
+
+
 def text_diff(old, new, name):
     return "".join(
         difflib.unified_diff(

@@ -249,6 +249,8 @@ def prepare(args):
             "Analytics allowance is missing from " + name,
         )
 
+    tool.require_unchanged_headers(planned, prior)
+
     # A catalog release may add redirect lines of its own, and carries the generated block of
     # alternative page addresses forward unchanged when the live release has one.
     redirects = tool.release_redirects(
