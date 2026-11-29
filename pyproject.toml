@@ -52,6 +52,7 @@ files = [
   "src/maimai_intelligence/release_assembly.py",
   "src/maimai_intelligence/recovery_policy.py",
   "src/maimai_intelligence/route_model.py",
+  "src/maimai_intelligence/hosting_addresses.py",
   "src/maimai_intelligence/corpus_analysis.py",
   "src/maimai_intelligence/route_recovery.py",
   "src/maimai_intelligence/corpus_explain.py",
