@@ -35,7 +35,9 @@ Everything comes from the release's own files, never from a hand-kept list.
   (`route_model.valid_permalink_slug` refuses it).
 - **Response headers**: what `_headers` gives each request path. Every matching rule
   applies in file order, and two rules setting one header send it twice, as production
-  does. Rules written for one hostname are left out.
+  does. A rule written as a full address applies on that hostname only; `check` applies
+  it when the host it is checking is that one. `X-Robots-Tag`, which a static host sends
+  only when a rule says so, is expected to be absent wherever no rule gives it.
 - **Comparison cases** (`scripts/hosting_cases.py`), in two sets:
   - `sweep`: every file, every page and every alternative form of every page, with the
     size, SHA-256 and headers the release determines. For a candidate that takes no
@@ -165,7 +167,12 @@ window so it can be subtracted from analytics.
 - The zone rules redirect some addresses that have no page (a missing slug without its
   slash, `/en/songs/index.html`, a doubled slash before `index.html`). The sample asks each
   of them on both hosts so the differences are seen and accepted by name, not assumed.
-- `_headers` rules written for one hostname are not part of the expectations.
+- A `_headers` rule written for one hostname is checked by `check`, which knows the
+  host. `pair` compares two hosts' answers as sent, so there a host rule shows as a
+  difference between them, to be accepted by name. A hostname with a wildcard or a
+  placeholder in such a rule is refused, because only the host's own matcher reads it.
+- A preview or version address adds its own `X-Robots-Tag: noindex`, so a check
+  against one reports it on every page until that is accepted for that address.
 - The reserved slug `index` is enforced where releases are built (Python). The browser's
   own route parser still accepts it; that changes with the next rebuilt browser assets.
 - The fetch tool speaks HTTP/1.1 from one location.

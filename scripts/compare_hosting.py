@@ -34,7 +34,7 @@ from maimai_intelligence.hosting_addresses import (
 )
 from maimai_intelligence.public_routes import ROUTE_MODEL
 from scripts.hosting_cases import SCHEMA as CASES_SCHEMA
-from scripts.hosting_cases import build_cases, inventory_of
+from scripts.hosting_cases import build_cases, header_rules, inventory_of, ruled_headers
 
 ROWS_SCHEMA = "maimai-hosting-rows/1"
 PAGE_FACTS = ("title", "lang", "canonical", "og_url", "robots", "hreflang")
@@ -205,9 +205,19 @@ class _Collector:
         return True
 
 
-def check_rows(cases: Iterable[Mapping[str, Any]], run: Run) -> list[Difference]:
-    """Differences between one host's answers and what the release determines."""
+def check_rows(
+    cases: Iterable[Mapping[str, Any]], run: Run, headers_text: str | None = None
+) -> list[Difference]:
+    """Differences between one host's answers and what the release determines.
+
+    With the release's ``_headers`` text, the header expectations include the rules written
+    for this run's hostname, so a rule that must fire on one host only is checked on that
+    host and its absence is checked everywhere else.
+    """
     out = _Collector()
+    rules = None
+    if headers_text is not None:
+        rules = header_rules(headers_text, urlsplit(run.base).hostname)
     for case in cases:
         row = run.rows.get(case["name"])
         if not out.usable(case, row, "host") or row is None:
@@ -221,7 +231,11 @@ def check_rows(cases: Iterable[Mapping[str, Any]], run: Run) -> list[Difference]
             out.add(case, "body", [expect["sha256"], expect.get("bytes")], body_of(row))
             blocks = (row.get("html") or {}).get("pages_analytics_blocks", 0)
             out.add(case, "pages-analytics-block", 0, blocks)
-        for name, values in (expect.get("headers") or {}).items():
+        expected = expect.get("headers") or {}
+        if rules is not None and "headers" in expect:
+            ruled = ruled_headers(rules, case["path"].split("?", 1)[0])
+            expected = {**ruled, **expect.get("forced_headers", {})}
+        for name, values in expected.items():
             out.add(case, f"header:{name}", values, header_values(row, name))
         # A host that offers an ETag must honour it.
         again = row.get("revalidation") or {}
@@ -526,7 +540,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "check":
         run = load_rows(args.rows, digest)
         selected = select_cases(document, args.case_set or run.meta.get("set"))
-        differences = check_rows(selected, run)
+        differences = check_rows(selected, run, document.get("headers_text"))
         runs, judged = {"host": run}, run
     else:
         old, new = load_rows(args.baseline, digest), load_rows(args.candidate, digest)

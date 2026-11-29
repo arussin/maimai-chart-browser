@@ -15,7 +15,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 from maimai_intelligence.browser_bundle import read_browser_assets
-from maimai_intelligence.public_release import _prepare_browser_shell, _search_metadata
+from maimai_intelligence.public_release import (
+    HOSTING_PROJECT_HOSTNAME,
+    _prepare_browser_shell,
+    _search_metadata,
+)
 from maimai_intelligence.seo import _document
 from maimai_intelligence.sitemap_dates import (
     date_sitemaps,
@@ -24,6 +28,7 @@ from maimai_intelligence.sitemap_dates import (
     song_content_reader,
     validate_release_date,
 )
+from scripts.hosting_cases import expected_headers, header_rules
 from tests.test_browser_resources import source_assets
 
 
@@ -168,6 +173,40 @@ class StaticMetadataTests(unittest.TestCase):
             self.assertTrue(any("default-src 'none'" in h for h in blocks[path]))
             self.assertTrue(any("frame-ancestors 'none'" in h for h in blocks[path]))
             self.assertIn("X-Robots-Tag: noindex, nofollow", blocks[path])
+        # The hosting project's own address is a second copy of the site and is kept out of
+        # search results. The rule names that one hostname, so the canonical site is untouched.
+        self.assertEqual(blocks["https://maimai-party.pages.dev/*"], ["X-Robots-Tag: noindex"])
+        self.assertFalse(any(row.startswith("X-Robots-Tag") for row in blocks["/*"]))
+        hosts = [pattern for pattern in blocks if not pattern.startswith("/")]
+        self.assertEqual(hosts, ["https://maimai-party.pages.dev/*"])
+        self.assertRegex(HOSTING_PROJECT_HOSTNAME, r"^[a-z0-9-]+\.pages\.dev$")
+        # Only the support pages are kept out of search results on every host.
+        robots = {
+            pattern
+            for pattern, rows in blocks.items()
+            if pattern.startswith("/") and any(row.startswith("X-Robots-Tag") for row in rows)
+        }
+        support = {"/support", "/support.html", "/support-return", "/support-return.html"}
+        self.assertEqual(robots, support)
+        # The file as the host reads it: LF lines, each rule once, inside the host's limits.
+        patterns = [line for line in headers.splitlines() if not line.startswith(" ")]
+        self.assertEqual(len(patterns), len(set(patterns)))
+        self.assertLessEqual(len(patterns), 100)
+        self.assertTrue(headers.endswith("\n") and "\r" not in headers)
+        self.assertLessEqual(max(len(line) for line in headers.splitlines()), 2000)
+        # What the comparison tools will expect of each host from this very file.
+        everywhere = header_rules(headers)
+        for path in ("/", "/en/songs/fixture/", "/media/cover.webp"):
+            self.assertNotIn("x-robots-tag", expected_headers(everywhere, path), path)
+        self.assertEqual(
+            expected_headers(everywhere, "/support")["x-robots-tag"], ["noindex, nofollow"]
+        )
+        self.assertEqual(header_rules(headers, "maimai.party"), everywhere)
+        project = header_rules(headers, HOSTING_PROJECT_HOSTNAME)
+        self.assertEqual(expected_headers(project, "/")["x-robots-tag"], ["noindex"])
+        self.assertEqual(
+            expected_headers(project, "/support")["x-robots-tag"], ["noindex, nofollow", "noindex"]
+        )
         for path in ("/support", "/support.html"):
             self.assertFalse(any(h.startswith("Content-Security-Policy:") for h in blocks[path]))
         for path in ("/favicon.ico", "/og-image.png", "/", "/en/songs/fixture/"):

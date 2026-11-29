@@ -192,6 +192,19 @@ class Acceptance(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exceed the limit"):
             release(kept, add=True)
 
+    def test_a_catalog_release_may_not_change_headers(self):
+        old = b"/*\n  X-Test: old\n"
+        prior = self.record({"_headers": old})
+        tool.require_unchanged_headers({"_headers": old, "index.html": b"new"}, prior)
+        tool.require_unchanged_headers({"index.html": b"new"}, prior)
+        for planned, published in (
+            ({"_headers": b"/*\n  X-Test: new\n"}, prior),
+            ({"_headers": old + b"https://example.pages.dev/*\n  X-Robots-Tag: noindex\n"}, prior),
+            ({"_headers": old}, {}),
+        ):
+            with self.assertRaisesRegex(ValueError, "interface release with --allow-headers"):
+                tool.require_unchanged_headers(planned, published)
+
     def test_catalog_release_carries_the_block_and_may_add_its_own_lines(self):
         kept = b"/songs/* /en/songs/:splat 301\n"
         names = {"index.html", "en/songs/a-000000000001/index.html"}

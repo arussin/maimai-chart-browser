@@ -64,6 +64,9 @@ refuses to write into an existing folder. Run them with `python -B` and
   `planner-input` the next interface release starts from. The current pipeline
   carries artwork and the allowance but still omits unreferenced historical
   paths; this tool remains necessary. It does not bypass readiness/source checks.
+  A catalog release cannot change `_headers`: if the source it is built from
+  would write a different one, it is refused, and an interface release with
+  `--allow-headers-change` has to publish that change first.
 - `scripts/retain_release_state.py` writes one archive of a published release
   folder, and any extra folders, for keeping outside the build cache. Run it
   after every release; the next one cannot be built without the previous

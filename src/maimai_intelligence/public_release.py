@@ -47,6 +47,8 @@ SEARCH_DESCRIPTION = (
     "Compare charts and view your imported personal results."
 )
 CANONICAL_URL = "https://maimai.party/"
+# The Cloudflare Pages project's own public address, a second copy of the canonical site.
+HOSTING_PROJECT_HOSTNAME = "maimai-party.pages.dev"
 PUBLIC_FILES = (
     "index.html",
     "localization.js",
@@ -582,6 +584,10 @@ def _prepare_browser_shell(source: Path) -> dict[str, bytes]:
         b"  Content-Security-Policy: frame-ancestors 'none'\n"
         b"  Permissions-Policy: payment=(self "
         b'"https://checkout.stripe.com" "https://js.stripe.com" "https://hooks.stripe.com")\n'
+        # The hosting project's own address serves the same pages as the canonical site.
+        # A rule written for one hostname applies there only, which keeps that copy out of
+        # search results without touching the canonical site.
+        + f"https://{HOSTING_PROJECT_HOSTNAME}/*\n  X-Robots-Tag: noindex\n".encode()
     )
     return pending
 
