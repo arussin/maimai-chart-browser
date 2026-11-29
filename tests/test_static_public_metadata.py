@@ -168,6 +168,12 @@ class StaticMetadataTests(unittest.TestCase):
             self.assertTrue(any("default-src 'none'" in h for h in blocks[path]))
             self.assertTrue(any("frame-ancestors 'none'" in h for h in blocks[path]))
             self.assertIn("X-Robots-Tag: noindex, nofollow", blocks[path])
+        # The hosting project's own address is a second copy of the site and is kept out of
+        # search results. The rule names that one hostname, so the canonical site is untouched.
+        self.assertEqual(blocks["https://maimai-party.pages.dev/*"], ["X-Robots-Tag: noindex"])
+        self.assertFalse(any(row.startswith("X-Robots-Tag") for row in blocks["/*"]))
+        hosts = [pattern for pattern in blocks if not pattern.startswith("/")]
+        self.assertEqual(hosts, ["https://maimai-party.pages.dev/*"])
         for path in ("/support", "/support.html"):
             self.assertFalse(any(h.startswith("Content-Security-Policy:") for h in blocks[path]))
         for path in ("/favicon.ico", "/og-image.png", "/", "/en/songs/fixture/"):
