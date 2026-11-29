@@ -584,9 +584,11 @@ def _prepare_browser_shell(source: Path) -> dict[str, bytes]:
         b"  Content-Security-Policy: frame-ancestors 'none'\n"
         b"  Permissions-Policy: payment=(self "
         b'"https://checkout.stripe.com" "https://js.stripe.com" "https://hooks.stripe.com")\n'
-        # Cloudflare Pages sends this on every answer by itself; a Worker with static
-        # assets sends it only when told to. Written here so the public files stay readable
-        # from other origins on either host. Pages still sends it once (measured).
+        # Cloudflare Pages sends this on its static answers by itself; a Worker with static
+        # assets sends it only when told to. Written here so the public static files stay
+        # readable from other origins on either host. Pages still sends it once (measured).
+        # It covers what the static host answers: not the separate route Workers, which set
+        # their own headers, and not redirects answered by zone rules.
         b"  Access-Control-Allow-Origin: *\n"
         # The hosting project's own address serves the same pages as the canonical site.
         # A rule written for one hostname applies there only, which keeps that copy out of

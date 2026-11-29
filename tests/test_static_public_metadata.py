@@ -177,13 +177,18 @@ class StaticMetadataTests(unittest.TestCase):
         # search results. The rule names that one hostname, so the canonical site is untouched.
         self.assertEqual(blocks["https://maimai-party.pages.dev/*"], ["X-Robots-Tag: noindex"])
         self.assertFalse(any(row.startswith("X-Robots-Tag") for row in blocks["/*"]))
-        # Every answer may be read from another origin, on whichever host serves it: the
-        # header is given once, by the rule for every path and by no other rule.
+        # The public static files may be read from another origin, on whichever host serves
+        # them: the header is given once, by the rule for every path and by no other rule.
         allow = "Access-Control-Allow-Origin: *"
         self.assertEqual([p for p, rows in blocks.items() if allow in rows], ["/*"])
-        self.assertEqual(
-            sum(row.startswith("Access-Control-") for row in sum(blocks.values(), [])), 1
-        )
+        # No other cross-origin header, however it is spelled, and none taken away again.
+        cross_origin = [
+            row
+            for rows in blocks.values()
+            for row in rows
+            if row.lstrip("! ").lower().startswith("access-control-")
+        ]
+        self.assertEqual(cross_origin, [allow])
         hosts = [pattern for pattern in blocks if not pattern.startswith("/")]
         self.assertEqual(hosts, ["https://maimai-party.pages.dev/*"])
         self.assertRegex(HOSTING_PROJECT_HOSTNAME, r"^[a-z0-9-]+\.pages\.dev$")
@@ -199,6 +204,7 @@ class StaticMetadataTests(unittest.TestCase):
         patterns = [line for line in headers.splitlines() if not line.startswith(" ")]
         self.assertEqual(len(patterns), len(set(patterns)))
         self.assertLessEqual(len(patterns), 100)
+        self.assertLessEqual(sum(len(rows) for rows in blocks.values()), 100)
         self.assertTrue(headers.endswith("\n") and "\r" not in headers)
         self.assertLessEqual(max(len(line) for line in headers.splitlines()), 2000)
         # What the comparison tools will expect of each host from this very file.
@@ -211,10 +217,19 @@ class StaticMetadataTests(unittest.TestCase):
         self.assertEqual(header_rules(headers, "maimai.party"), everywhere)
         project = header_rules(headers, HOSTING_PROJECT_HOSTNAME)
         self.assertEqual(expected_headers(project, "/")["x-robots-tag"], ["noindex"])
-        for path in ("/", "/en/songs/fixture/", "/media/cover.webp", "/support", "/missing"):
-            self.assertEqual(
-                expected_headers(everywhere, path)["access-control-allow-origin"], ["*"], path
-            )
+        for path in (
+            "/",
+            "/en/songs/fixture/",
+            "/media/cover.webp",
+            "/support",
+            "/support-return",
+            "/robots.txt",
+            "/missing",
+        ):
+            for rules in (everywhere, project):
+                self.assertEqual(
+                    expected_headers(rules, path)["access-control-allow-origin"], ["*"], path
+                )
         self.assertEqual(
             expected_headers(project, "/support")["x-robots-tag"], ["noindex, nofollow", "noindex"]
         )
