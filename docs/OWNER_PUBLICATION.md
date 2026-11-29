@@ -40,7 +40,19 @@ refuses to write into an existing folder. Run them with `python -B` and
   It takes the previous release folder (`public`, `planner-input`,
   `inventory.json.gz`), a clean checkout at the commit being released and a
   hosting check. A changed `_headers` needs `--allow-headers-change`; a changed
-  sitemap needs `--release-date YYYY-MM-DD`. Authored shell templates must be
+  `_redirects` needs `--allow-redirects-change`; a changed
+  sitemap needs `--release-date YYYY-MM-DD`. The hand-kept lines of `_redirects`
+  can never change in an interface release. With `--allow-redirects-change`, a
+  release whose previous `_redirects` has no generated block gains one: an exact
+  308 line for every alternative form of each page outside the language folders
+  (see [Comparing a host with a release](HOSTING_COMPARISON.md)). Every later
+  interface release rewrites that block from its own file list, and needs the
+  flag again only when the block changes. A catalog release carries the block
+  forward unchanged and may add redirect lines of its own, as before; if its
+  files would change the block, it is refused, and an interface release with
+  the flag has to make that change first. Every release's file list is also
+  checked for two files that would claim one address, and for a page inside a
+  language folder that is not a song or version page. Authored shell templates must be
   unchanged since the previous release. `--allow-invitation-change` permits only
   replacement of `support.invitation` text, recording the exact old/new text in
   `planner_refresh.invitation_change`; payment, feature and other configuration
@@ -100,6 +112,7 @@ Start with a JSON specification outside the checkout, using absolute paths:
   "preview_branch": "review-release",
   "release_date": "2026-11-23",
   "allow_headers_change": false,
+  "allow_redirects_change": false,
   "allow_invitation_change": false
 }
 ```
@@ -125,8 +138,9 @@ python -B -m scripts.release_driver status --release RELEASE
 python -B -m scripts.release_driver upload-command --release RELEASE --stage preview
 ```
 
-Preparation prints changed/added files and pages, the headers diff and previous/
-candidate sitemap dates, and retains `review-summary.json`. Inspect that summary.
+Preparation prints changed/added files and pages, the headers diff, the
+redirects diff and previous/candidate sitemap dates, and retains
+`review-summary.json`. Inspect that summary.
 `upload-command` prints a PowerShell command using the explicit local Node and
 reviewed Wrangler, fixed project `maimai-party`, the preview branch and source
 commit. Run that command separately only when authorized; the driver never

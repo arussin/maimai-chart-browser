@@ -46,9 +46,14 @@ class Acceptance(unittest.TestCase):
             target.write_bytes(raw)
         return {name: tool.fingerprint(raw) for name, raw in assets.items()}
 
-    def check(self, pending, prior, headers=False, date=None):
+    def check(self, pending, prior, headers=False, date=None, redirects=False):
         return tool.metadata_changes(
-            pending, prior, self.base, allow_headers_change=headers, release_date=date
+            pending,
+            prior,
+            self.base,
+            allow_headers_change=headers,
+            release_date=date,
+            allow_redirects_change=redirects,
         )
 
     def test_noop_needs_no_optins(self):
@@ -65,6 +70,146 @@ class Acceptance(unittest.TestCase):
             self.check({"_headers": b"new\n"}, prior, headers=True)["headers_diff"],
             "--- previous/_headers\n+++ candidate/_headers\n@@ -1 +1 @@\n-old\n+new\n",
         )
+
+    def test_redirects_permission_and_exact_diff(self):
+        prior = self.record({"_redirects": b"/old /new 301\n"})
+        same = self.check({"_redirects": b"/old /new 301\n"}, prior)
+        self.assertEqual(same["redirects_diff"], "")
+        changed = {"_redirects": b"/old /newer 301\n"}
+        for options in ({}, {"headers": True}):
+            with self.assertRaisesRegex(ValueError, "--allow-redirects-change"):
+                self.check(changed, prior, **options)
+        receipt = self.check(changed, prior, redirects=True)
+        self.assertTrue(receipt["allow_redirects_change"])
+        self.assertEqual(
+            receipt["redirects_diff"],
+            "--- previous/_redirects\n+++ candidate/_redirects\n@@ -1 +1 @@\n"
+            "-/old /new 301\n+/old /newer 301\n",
+        )
+        with self.assertRaisesRegex(ValueError, "--allow-redirects-change"):
+            self.check({"_redirects": b"/a /b 301\n"}, {})
+
+    def test_generated_redirect_block_is_added_only_on_request_and_then_kept_current(self):
+        kept = b"/songs/* /en/songs/:splat 301\n"
+        names = {"index.html", "support.html", "robots.txt", "en/songs/a-000000000001/index.html"}
+        block = (
+            b"# Alternative page addresses, generated from the file list. Do not edit.\n"
+            b"/index.html / 308\n/index / 308\n/index/ / 308\n"
+            b"/support.html /support 308\n/support/ /support 308\n"
+            b"# End of generated alternative page addresses.\n"
+        )
+
+        def interface(planned, previous, files=names, add=False):
+            return tool.release_redirects(planned, previous, files, add=add, kept_may_change=False)
+
+        # Without the request nothing changes; with it the block goes first, lines kept.
+        self.assertEqual(interface(kept, kept), kept)
+        self.assertEqual(interface(kept, None), kept)
+        self.assertEqual(interface(kept, kept, add=True), block + kept)
+        # Once a release has the block, every later one rewrites it from its own files.
+        self.assertEqual(interface(kept, block + kept), block + kept)
+        grown = interface(kept, block + kept, files=names | {"lab/index.html"})
+        self.assertIn(b"/lab /lab/ 308\n/lab/index.html /lab/ 308\n", grown)
+        self.assertTrue(grown.endswith(b"# End of generated alternative page addresses.\n" + kept))
+        # The hand-kept lines stay production metadata in an interface release.
+        for previous in (b"/songs/* /other/:splat 301\n", block + b"/x /y 301\n"):
+            with self.assertRaisesRegex(ValueError, "Production redirect lines changed"):
+                interface(kept, previous, add=True)
+        with self.assertRaisesRegex(ValueError, "planner wrote a generated redirect block"):
+            interface(block + kept, kept)
+        # The file list is checked for two files claiming one address, block or no block.
+        with self.assertRaisesRegex(ValueError, "same address"):
+            interface(kept, kept, files=names | {"support/index.html"})
+        with self.assertRaisesRegex(ValueError, "routed folder"):
+            interface(kept, kept, files=names | {"en/songs/about.html"})
+
+    def test_a_release_whose_planner_writes_no_redirects_still_checks_and_keeps_the_block(self):
+        kept = b"/songs/* /en/songs/:splat 301\n"
+        names = {"index.html", "en/songs/a-000000000001/index.html"}
+        start = b"# Alternative page addresses, generated from the file list. Do not edit.\n"
+        root_lines = b"/index.html / 308\n/index / 308\n/index/ / 308\n"
+        end = b"# End of generated alternative page addresses.\n"
+        block = start + root_lines + end
+
+        def release(previous, files=names, add=False, catalog=False):
+            return tool.release_redirects(None, previous, files, add=add, kept_may_change=catalog)
+
+        # Nothing to write: the published file, if any, stays as it is.
+        self.assertIsNone(release(None))
+        self.assertIsNone(release(kept))
+        self.assertIsNone(release(kept, catalog=True))
+        # The file list is checked all the same.
+        with self.assertRaisesRegex(ValueError, "same address"):
+            release(kept, files=names | {"index"})
+        # A published block is still rewritten from the file list, over the published lines.
+        self.assertEqual(release(block + kept), block + kept)
+        grown = release(block + kept, files=names | {"support.html"})
+        self.assertEqual(
+            grown,
+            start
+            + root_lines
+            + b"/support.html /support 308\n/support/ /support 308\n"
+            + end
+            + kept,
+        )
+        with self.assertRaisesRegex(ValueError, "use an interface release"):
+            release(block + kept, files=names | {"support.html"}, catalog=True)
+        self.assertEqual(release(kept, add=True), block + kept)
+        self.assertEqual(release(None, add=True), block)
+
+    def test_a_grown_block_needs_the_opt_in_and_lost_markers_are_refused(self):
+        kept = b"/songs/* /en/songs/:splat 301\n"
+        names = {"index.html", "en/songs/a-000000000001/index.html"}
+        first = tool.release_redirects(kept, kept, names, add=True, kept_may_change=False)
+        prior = self.record({"_redirects": first})
+        # The same files again: nothing changes and nothing has to be allowed.
+        again = tool.release_redirects(kept, first, names, add=False, kept_may_change=False)
+        self.assertEqual(self.check({"_redirects": again}, prior)["redirects_diff"], "")
+        # A new page outside the language folders grows the block, which must be allowed.
+        grown = tool.release_redirects(
+            kept, first, names | {"about.html"}, add=False, kept_may_change=False
+        )
+        with self.assertRaisesRegex(ValueError, "--allow-redirects-change"):
+            self.check({"_redirects": grown}, prior)
+        diff = self.check({"_redirects": grown}, prior, redirects=True)["redirects_diff"]
+        self.assertIn("+/about.html /about 308\n+/about/ /about 308\n", diff)
+        # Markers removed by hand leave generated lines that nothing would maintain.
+        marker = b"# Alternative page addresses, generated from the file list. Do not edit.\n"
+        end = b"# End of generated alternative page addresses.\n"
+        stripped = first.replace(marker, b"").replace(end, b"")
+        for catalog in (False, True):
+            with self.assertRaisesRegex(ValueError, "without their markers"):
+                tool.release_redirects(kept, stripped, names, add=False, kept_may_change=catalog)
+
+    def test_redirect_limits_apply_only_to_a_release_that_carries_the_lines(self):
+        kept = b"/songs/* /en/songs/:splat 301\n"
+        many = {f"page-{number}.html" for number in range(1001)}
+
+        def release(previous, add=False):
+            return tool.release_redirects(kept, previous, many, add=add, kept_may_change=False)
+
+        self.assertEqual(release(kept), kept)
+        with self.assertRaisesRegex(ValueError, "exceed the limit"):
+            release(kept, add=True)
+
+    def test_catalog_release_carries_the_block_and_may_add_its_own_lines(self):
+        kept = b"/songs/* /en/songs/:splat 301\n"
+        names = {"index.html", "en/songs/a-000000000001/index.html"}
+        block = (
+            b"# Alternative page addresses, generated from the file list. Do not edit.\n"
+            b"/index.html / 308\n/index / 308\n/index/ / 308\n"
+            b"# End of generated alternative page addresses.\n"
+        )
+        more = kept + b"/en/songs/old-000000000002/ /en/songs/a-000000000001/ 301\n"
+
+        def catalog(planned, previous, files=names):
+            return tool.release_redirects(planned, previous, files, add=False, kept_may_change=True)
+
+        self.assertEqual(catalog(more, kept), more)
+        self.assertEqual(catalog(more, block + kept), block + more)
+        self.assertEqual(catalog(more, None), more)
+        with self.assertRaisesRegex(ValueError, "use an interface release"):
+            catalog(more, block + kept, files=names | {"support.html"})
 
     def test_sitemap_requires_date_even_with_header_permission(self):
         old = {"sitemap.xml": sitemap([("", None)])}
@@ -91,7 +236,7 @@ class Acceptance(unittest.TestCase):
         ):
             prior = self.record({name: b"old"})
             with self.assertRaisesRegex(ValueError, "Immutable bytes"):
-                self.check({name: b"new"}, prior, headers=True, date="2026-11-22")
+                self.check({name: b"new"}, prior, headers=True, date="2026-11-22", redirects=True)
 
     def test_seed_carry_forward_changes_and_idempotence(self):
         old = {
@@ -281,6 +426,44 @@ class DriverGates(unittest.TestCase):
         self.addCleanup(binding.stop)
         self.pre_id = "11111111-1111-4111-8111-111111111111"
         self.prod_id = "22222222-2222-4222-8222-222222222222"
+
+    def test_redirect_opt_in_is_a_boolean_for_interface_releases_only(self):
+        accepted = driver.validate_spec({**self.spec, "allow_redirects_change": True})
+        self.assertIs(accepted["allow_redirects_change"], True)
+        with self.assertRaisesRegex(ValueError, "JSON booleans"):
+            driver.validate_spec({**self.spec, "allow_redirects_change": "yes"})
+        catalog = {k: v for k, v in self.spec.items() if k != "base_commit"}
+        catalog.update(kind="catalog", run=str(self.root), export_artwork_source=str(self.root))
+        with self.assertRaisesRegex(ValueError, "Missing or unknown release inputs"):
+            driver.validate_spec({**catalog, "allow_redirects_change": True})
+
+    def test_the_driver_passes_the_redirect_opt_in_to_preparation(self):
+        tool.save(self.root / "spec.json", {**self.spec, "allow_redirects_change": True})
+        seen = []
+
+        def prepared(args):
+            seen.append((args.allow_redirects_change, args.allow_headers_change))
+            self.make_release(Path(args.release), b"new")
+
+        with patch.object(tool, "prepare", side_effect=prepared):
+            with patch.object(sys, "stdout", io.StringIO()) as output:
+                driver.prepare(self.root / "spec.json")
+        self.assertEqual(seen, [(True, False)])
+        self.assertIn('"redirects_diff": ""', output.getvalue())
+
+    def test_review_summary_shows_the_redirects_diff(self):
+        (self.base / "public/_redirects").write_bytes(b"/old /new 301\n")
+        release = self.root / "next"
+        self.make_release(release, b"new")
+        (release / "public/_redirects").write_bytes(b"/index.html / 308\n/old /new 301\n")
+        prior, rows = tool.inventory(self.base / "public"), tool.inventory(release / "public")
+        summary = driver.summarize(self.base, release, prior, rows)
+        self.assertEqual(
+            summary["redirects_diff"],
+            "--- previous/_redirects\n+++ candidate/_redirects\n@@ -1 +1,2 @@\n"
+            "+/index.html / 308\n /old /new 301\n",
+        )
+        self.assertEqual(summary["headers_diff"], "")
 
     def test_library_from_another_location_is_refused(self):
         tool.save(self.root / "spec.json", self.spec)

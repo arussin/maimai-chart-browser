@@ -23,8 +23,12 @@ Everything comes from the release's own files, never from a hand-kept list.
   claim one address, and a page in a language folder that is not a song or version page,
   are refused.
 - **Redirect lines** for `_redirects`: one exact 308 line for each alternative form of a
-  page outside the language folders (35 lines for the November 24 release). **No release
-  carries them yet**, and they have not been tried on Pages itself; see Limits.
+  page outside the language folders (35 lines for the November 24 release). They are
+  written into a release only on request (`--allow-redirects-change`, see
+  [Owner publication](OWNER_PUBLICATION.md)), as a marked block at the top of
+  `_redirects`. Later interface releases rewrite the block from their own file list;
+  catalog releases carry it unchanged. **No release carries them yet**, and they have not
+  been tried on Pages itself; see Limits.
 - **Zone redirect rules** for the song and version pages, which are too many for one line
   each: four rules that answer 308 for `GET` and `HEAD` only, scoped to one hostname. They
   rely on two facts the release holds: a slug never contains a dot and is never `index`
