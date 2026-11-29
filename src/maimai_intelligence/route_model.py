@@ -7,12 +7,17 @@ import unicodedata
 from dataclasses import dataclass
 from urllib.parse import quote, unquote
 
+# A static host treats .../index as another name for the folder above it, so a page with
+# this slug could not be told apart from that folder's own address.
+RESERVED_SLUGS = frozenset({"index"})
+
 
 def valid_permalink_slug(value: object) -> bool:
     """Published ledger slugs are stricter than a general encoded route segment."""
     return (
         isinstance(value, str)
         and 0 < len(value) <= 100
+        and value not in RESERVED_SLUGS
         and all(unicodedata.category(char)[0] in "LN" or char == "-" for char in value)
     )
 
