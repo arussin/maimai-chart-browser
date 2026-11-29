@@ -11,6 +11,7 @@ from maimai_intelligence.hosting_addresses import (
     PageAddress,
     address,
     compose_redirects,
+    missing_address_header_rule,
     page_addresses,
     redirect_lines,
     split_redirects,
@@ -343,6 +344,22 @@ class ZoneRuleTests(unittest.TestCase):
         for host in ("localhost", "maimai.party\n", "-a.example", "a..example"):
             with self.subTest(host=host), self.assertRaises(ValueError):
                 zone_redirect_rules(host, ROUTES)
+
+    def test_the_header_rule_gives_every_missing_address_on_one_host_no_store(self):
+        rule = missing_address_header_rule(HOST)
+        self.assertEqual(
+            (rule.ref, rule.expression, rule.header, rule.value),
+            (
+                "missing_address_no_store",
+                '(http.host eq "maimai.party" and http.response.code eq 404)',
+                "Cache-Control",
+                "no-store",
+            ),
+        )
+        self.assertTrue(rule.description)
+        for host in ("", 'a"b', "Maimai.party", "maimai.party:443", "localhost", "a..example"):
+            with self.subTest(host=host), self.assertRaises(ValueError):
+                missing_address_header_rule(host)
 
     def test_every_alias_of_a_routed_page_reaches_its_canonical_address(self):
         slugs = ("fixture-000000000001", "日本語-000000000002", "my-index", "index-000000000003")
