@@ -2,17 +2,27 @@
 
 Run with python -B -m scripts.release_driver. Preparation uses a JSON specification;
 deployment observations and approval are supplied explicitly, never fetched.
+
+A specification with a ``worker`` section also publishes the release as one version of a
+Worker with static assets, beside Pages: the version is uploaded and checked after the Pages
+preview, named in the approval, and deployed after Pages production. Such a release runs
+each of its four commands through ``run_release_command``, which asks this module for the
+command at that moment, after every gate has been checked again, and writes the receipt the
+stage is then recorded with.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import math
+import os
 import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
-from datetime import datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from uuid import UUID
 
@@ -21,16 +31,72 @@ from scripts import prepare_interface_release as tool
 
 PROJECT = "maimai-party"
 SCHEMA = "maimai-release-driver-1"
+RECEIPT_SCHEMA = "maimai-release-command-receipt-1"
+PAGES_STAGES = ("preview", "production")
+WORKER_STAGES = ("worker-version", "worker-deploy")
+WORKER_FIELDS = ("name", "compatibility_date", "account_id", "base_version", "serves_production")
+PAGES_EVIDENCE = "owner-supplied; no hosting or uploader call by driver"
+WORKER_EVIDENCE = "owner-supplied checks and the command's receipt; no hosting call by driver"
+# What the archiver leaves out of a retained release: uploader caches.
+ARCHIVE_SKIPS = frozenset({".wrangler", "cache", "node_modules"})
+# How far ahead of this clock a recorded time may be before it is taken for a mistake.
+CLOCK_ALLOWANCE = timedelta(minutes=5)
+# The record each stage leaves, in the order the stages run.
+RECORDS = {
+    "preview": "preview-upload.json",
+    "worker-version": "worker-version.json",
+    "production": "deployment.json",
+    "worker-deploy": "worker-deployment.json",
+}
+# The records that exist before a stage's command runs. Its receipt is bound to them.
+EARLIER_RECORDS = {
+    "preview": (),
+    "worker-version": ("preview-upload.json",),
+    "production": ("preview-upload.json", "worker-version.json", "production-gate.json"),
+    "worker-deploy": (
+        "preview-upload.json",
+        "worker-version.json",
+        "production-gate.json",
+        "deployment.json",
+    ),
+}
 
 
-def digest(path):
-    return tool.sha(tool.raw_file(path, 256 * 1024**2))
+def digest(path, limit=256 * 1024**2):
+    """SHA-256 of a regular file within the limit. Read in blocks: the records are read
+    again at every gate, and asking for the whole limit at once costs time on each read."""
+    path = tool.checked(path)
+    tool.require(path.is_file(), "Expected a regular file: " + str(path))
+    value, size = hashlib.sha256(), 0
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024**2), b""):
+            size += len(block)
+            tool.require(size <= limit, "Input exceeds its read limit: " + str(path))
+            value.update(block)
+    return value.hexdigest()
+
+
+def clock():
+    return datetime.now(UTC)
+
+
+def moment(value):
+    tool.require(isinstance(value, str), "A time is text with an explicit timezone")
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    tool.require(parsed.utcoffset() is not None, "An explicit timezone is required")
+    return parsed
 
 
 def timestamp(value):
-    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    tool.require(parsed.utcoffset() is not None, "An explicit timezone is required")
+    moment(value)
     return value
+
+
+def is_uuid(value):
+    try:
+        return isinstance(value, str) and str(UUID(value)) == value
+    except ValueError:
+        return False
 
 
 def upload_argv(release, state, stage):
@@ -52,6 +118,36 @@ def upload_argv(release, state, stage):
     ]
 
 
+def worker_config(spec, release):
+    """Wrangler's configuration for this release's Worker version. It names no route:
+    versions never touch routes, and the production route has one owner elsewhere."""
+    value = {
+        "name": spec["worker"]["name"],
+        "compatibility_date": spec["worker"]["compatibility_date"],
+        "assets": {
+            "directory": (Path(release) / "public").as_posix(),
+            "html_handling": "auto-trailing-slash",
+            "not_found_handling": "404-page",
+        },
+        "workers_dev": False,
+        "preview_urls": True,
+        "observability": {"enabled": False},
+    }
+    return json.dumps(value, indent=2) + "\n"
+
+
+def worker_argv(release, state, stage, version=None):
+    """The two Worker commands, in the forms run against the account on November 29, 2026:
+    the upload takes its name from the configuration, the deploy from ``--name``."""
+    spec = state["spec"]
+    message = ["--message", spec["kind"] + " release " + spec["expected_commit"][:12]]
+    start = [spec["node"], spec["wrangler"], "versions"]
+    if stage == "worker-version":
+        return [*start, "upload", "--config", str(release / "worker.jsonc"), *message]
+    tool.require(stage == "worker-deploy" and version, "Unknown Worker stage")
+    return [*start, "deploy", version + "@100%", "-y", "--name", spec["worker"]["name"], *message]
+
+
 def powershell(argv):
     return "& " + " ".join("'" + item.replace("'", "''") + "'" for item in argv)
 
@@ -61,6 +157,50 @@ def loaded_library():
     import maimai_intelligence.public_release as library
 
     return Path(library.__file__).resolve()
+
+
+def validate_worker(worker, base_release):
+    """The worker section: which Worker, on which account, replacing which version, and
+    whether it already answers the production hostname."""
+    tool.require(
+        isinstance(worker, dict) and set(worker) == set(WORKER_FIELDS),
+        "The worker section takes exactly: " + ", ".join(WORKER_FIELDS),
+    )
+    name, compatibility = worker["name"], worker["compatibility_date"]
+    tool.require(
+        isinstance(name, str)
+        and re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", name) is not None,
+        "Invalid Worker name",
+    )
+    try:
+        dated = (
+            isinstance(compatibility, str)
+            and re.fullmatch(r"\d{4}-\d{2}-\d{2}", compatibility) is not None
+            and date.fromisoformat(compatibility) is not None
+        )
+    except ValueError:
+        dated = False
+    tool.require(dated, "Invalid Worker compatibility date")
+    tool.require(
+        isinstance(worker["account_id"], str)
+        and re.fullmatch(r"[0-9a-f]{32}", worker["account_id"]) is not None,
+        "The Worker's account_id is the 32-character account identifier",
+    )
+    tool.require(
+        is_uuid(worker["base_version"]),
+        "The Worker's base_version is the full UUID of the version deployed now",
+    )
+    tool.require(
+        type(worker["serves_production"]) is bool,
+        "The Worker's serves_production is a JSON boolean",
+    )
+    previous = Path(base_release) / "worker-deployment.json"
+    if previous.is_file():
+        earlier = tool.read(previous)
+        tool.require(
+            earlier.get("worker") == name and earlier.get("version_id") == worker["base_version"],
+            "The Worker's base_version is not the version its base release deployed",
+        )
 
 
 def validate_spec(spec):
@@ -94,7 +234,7 @@ def validate_spec(spec):
         }
         if kind == "interface"
         else {"git"}
-    )
+    ) | {"worker"}
     tool.require(
         required <= spec.keys() <= required | optional, "Missing or unknown release inputs"
     )
@@ -122,6 +262,8 @@ def validate_spec(spec):
     ):
         if name in spec:
             spec[name] = str(tool.checked(spec[name]))
+    if "worker" in spec:
+        validate_worker(spec["worker"], spec["base_release"])
     for name in ("hosting_check", "observed_manifest", "node", "wrangler"):
         tool.require(Path(spec[name]).is_file(), "Missing input: " + name)
     tool.require(digest(spec["wrangler"]) == spec["wrangler_sha256"], "Reviewed Wrangler changed")
@@ -157,10 +299,10 @@ def summarize(base, release, prior, rows):
                 if name in inventory:
                     xml = ET.fromstring(tool.raw_file(root / "public" / name))  # noqa: S314
                     for entry in xml:
-                        date = entry.findtext(
+                        date_text = entry.findtext(
                             "{http://www.sitemaps.org/schemas/sitemap/0.9}lastmod"
                         )
-                        counts[date or "undated"] = counts.get(date or "undated", 0) + 1
+                        counts[date_text or "undated"] = counts.get(date_text or "undated", 0) + 1
                 values[label] = counts
             dates[name] = values
     return {
@@ -206,6 +348,12 @@ def prepare(spec_path):
         "inventory_sha256": inventory_sha,
         "node_sha256": digest(spec["node"]),
     }
+    if "worker" in spec:
+        with tool.checked(release / "worker.jsonc").open(
+            "x", encoding="utf-8", newline="\n"
+        ) as out:
+            out.write(worker_config(spec, release))
+        state["worker_config_sha256"] = digest(release / "worker.jsonc")
     tool.save(release / "driver.json", state)
     print(
         json.dumps(
@@ -246,6 +394,16 @@ def load(release):
     )
     rows, inventory_sha, manifest = tool.baseline(release)
     tool.require(inventory_sha == state["inventory_sha256"], "Release inventory changed")
+    if "worker" in state["spec"]:
+        validate_worker(state["spec"]["worker"], state["spec"]["base_release"])
+        tool.require(
+            digest(release / "worker.jsonc") == state["worker_config_sha256"]
+            and tool.raw_file(release / "worker.jsonc").decode()
+            == worker_config(state["spec"], release),
+            "Worker configuration changed",
+        )
+    # Two facts of the release just verified, which its records repeat. Held in memory only.
+    state["verified"] = {"files": len(rows), "catalog_default": manifest.get("default")}
     return release, state, rows, manifest
 
 
@@ -270,8 +428,134 @@ def checked_checks(value, release, stage):
     return value
 
 
-def preview_record(release, state):
-    value = tool.read(release / "preview-upload.json")
+def serving(state):
+    """Whether the Worker, not Pages, answers the production hostname for this release."""
+    worker = state["spec"].get("worker")
+    return worker is not None and worker["serves_production"]
+
+
+def stage_checks(value, release, state, stage):
+    """The checks a stage is recorded with. Whichever host answers the production hostname
+    must show the release's manifest there: Pages until the cutover, the Worker after it.
+    The other is checked at its own deployment or version address."""
+    live = stage == ("worker-deploy" if serving(state) else "production")
+    checks = checked_checks(value, release, "production" if live else "preview")
+    if stage == "worker-version" or (stage == "worker-deploy" and live):
+        tool.require(
+            "comparison" in checks["checks"],
+            "Record the comparison of the Worker with the release under checks.comparison",
+        )
+    if stage == "worker-deploy":
+        tool.require(
+            "deployment_status" in checks["checks"],
+            "Record what wrangler deployments status showed under checks.deployment_status",
+        )
+    return checks
+
+
+def receipt_binding(release, state, stage):
+    """What a receipt is bound to: the release as prepared and specified, the tools, and
+    every record made before the stage. A receipt from another release, stage or state, or
+    from before the specification in driver.json was changed, does not match."""
+    bound = {
+        "driver.json": digest(release / "driver.json"),
+        "preparation_sha256": state["preparation_sha256"],
+        "inventory_sha256": state["inventory_sha256"],
+        "worker_config_sha256": state["worker_config_sha256"],
+        "node_sha256": state["node_sha256"],
+        "wrangler_sha256": state["spec"]["wrangler_sha256"],
+    }
+    for name in EARLIER_RECORDS[stage]:
+        bound[name] = digest(release / name)
+    return bound
+
+
+def checked_receipt(value, release, state, stage, argv, ran_at, not_before=None):
+    """A receipt run_release_command wrote for this stage of this release: the driver's own
+    command, run to the end and to success on the release's account, in order."""
+    tool.require(
+        isinstance(value, dict) and value.get("schema") == RECEIPT_SCHEMA, "Not a command receipt"
+    )
+    tool.require(
+        value.get("outcome") == "completed",
+        "This run is not recorded as completed. Find out what it did before recording or "
+        "repeating it",
+    )
+    tool.require(
+        value.get("release") == str(release)
+        and value.get("stage") == stage
+        and value.get("argv") == argv
+        and value.get("bound") == receipt_binding(release, state, stage),
+        "Receipt is for a different command, stage or state of the release",
+    )
+    tool.require(
+        value.get("account_id") == state["spec"]["worker"]["account_id"],
+        "Receipt names a different account",
+    )
+    tool.require(
+        type(value.get("exit_code")) is int and value["exit_code"] == 0,
+        "The recorded command did not succeed",
+    )
+    seconds = value.get("seconds")
+    tool.require(
+        type(seconds) in (int, float) and math.isfinite(seconds) and seconds >= 0,
+        "Receipt lacks the elapsed time",
+    )
+    started, finished = moment(value.get("started_at")), moment(value.get("finished_at"))
+    tool.require(
+        started <= finished <= moment(ran_at),
+        "Receipt times are out of order: a command starts, finishes, and is then reported",
+    )
+    tool.require(
+        not_before is None or started >= moment(not_before),
+        "The command ran before the gate it follows",
+    )
+    tool.require(isinstance(value.get("observed"), dict), "Receipt lacks what the command reported")
+    return value
+
+
+def named(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def pages_upload(event, release, state, stage, not_before=None):
+    """A Pages upload as recorded. A release with a worker section runs every command
+    through the recorder, so the whole event is checked, receipt included. A release
+    without the section has no receipts and is read as before."""
+    if "worker" not in state["spec"]:
+        tool.require("receipt" not in event, "Receipts belong to a release with a worker section")
+        return
+    fields = {
+        "deployment_id",
+        "ran_at",
+        "reported_by",
+        "command",
+        "checks",
+        "preparation_sha256",
+        "evidence_source",
+        "receipt",
+    }
+    tool.require(
+        isinstance(event, dict)
+        and set(event) == fields
+        and is_uuid(event["deployment_id"])
+        and named(event["reported_by"])
+        and event["command"] == upload_argv(release, state, stage)
+        and event["preparation_sha256"] == state["preparation_sha256"]
+        and event["evidence_source"] == PAGES_EVIDENCE,
+        "The " + stage + " upload record changed",
+    )
+    receipt = checked_receipt(
+        event["receipt"], release, state, stage, event["command"], event["ran_at"], not_before
+    )
+    tool.require(
+        receipt["observed"].get("pages_deployment") == event["deployment_id"][:8],
+        "The command's output names a different Pages deployment",
+    )
+
+
+def preview_record(release, state, value=None):
+    value = tool.read(release / "preview-upload.json") if value is None else value
     tool.require(
         value["preparation_sha256"] == state["preparation_sha256"], "Preview binding changed"
     )
@@ -279,10 +563,57 @@ def preview_record(release, state):
         value["command"] == upload_argv(release, state, "preview"), "Preview command changed"
     )
     checked_checks(value["checks"], release, "preview")
+    pages_upload(value, release, state, "preview")
     return value
 
 
-def validate_approval(value, state, preview):
+def worker_version_record(release, state, value=None):
+    """The recorded Worker version, checked again in full every time it is read."""
+    preview = preview_record(release, state)
+    value = tool.read(release / "worker-version.json") if value is None else value
+    command_args = worker_argv(release, state, "worker-version")
+    fields = {
+        "ran_at",
+        "reported_by",
+        "preparation_sha256",
+        "evidence_source",
+        "version_id",
+        "command",
+        "checks",
+        "receipt",
+    }
+    tool.require(
+        isinstance(value, dict)
+        and set(value) == fields
+        and value["preparation_sha256"] == state["preparation_sha256"]
+        and value["command"] == command_args
+        and value["evidence_source"] == WORKER_EVIDENCE,
+        "Worker version binding changed",
+    )
+    tool.require(
+        is_uuid(value["version_id"])
+        and value["version_id"] != state["spec"]["worker"]["base_version"],
+        "Use the full UUID of the version this upload created",
+    )
+    tool.require(named(value["reported_by"]), "Name who ran the upload")
+    stage_checks(value["checks"], release, state, "worker-version")
+    receipt = checked_receipt(
+        value["receipt"],
+        release,
+        state,
+        "worker-version",
+        command_args,
+        value["ran_at"],
+        preview["ran_at"],
+    )
+    tool.require(
+        receipt["observed"].get("worker_version") == value["version_id"],
+        "The command's output does not name this version",
+    )
+    return value
+
+
+def validate_approval(value, state, preview, worker_version=None):
     tool.require(
         value.get("approved_by") == "Adam"
         and value.get("approved") is True
@@ -295,89 +626,44 @@ def validate_approval(value, state, preview):
         and value.get("preview_deployment") == preview["deployment_id"],
         "Approval must name this preparation and checked preview",
     )
-    timestamp(value["approved_at"])
     tool.require(
-        datetime.fromisoformat(value["approved_at"].replace("Z", "+00:00"))
-        >= datetime.fromisoformat(preview["ran_at"].replace("Z", "+00:00")),
-        "Approval predates the checked preview",
+        value.get("worker_version") == (worker_version or {}).get("version_id"),
+        "Approval must name the checked Worker version, and only when there is one",
     )
+    timestamp(value["approved_at"])
+    approved = datetime.fromisoformat(value["approved_at"].replace("Z", "+00:00"))
+    for earlier in (preview, *([worker_version] if worker_version else [])):
+        tool.require(
+            approved >= datetime.fromisoformat(earlier["ran_at"].replace("Z", "+00:00")),
+            "Approval predates a checked upload",
+        )
 
 
 def production_gate(release, state):
     preview = preview_record(release, state)
+    version = worker_version_record(release, state) if "worker" in state["spec"] else None
     gate = tool.read(release / "production-gate.json")
-    validate_approval(gate["approval"], state, preview)
+    validate_approval(gate["approval"], state, preview, version)
     tool.require(
         gate["command"] == upload_argv(release, state, "production")
-        and gate["preview_sha256"] == digest(release / "preview-upload.json"),
+        and gate["preview_sha256"] == digest(release / "preview-upload.json")
+        and gate.get("worker_version_sha256")
+        == (digest(release / "worker-version.json") if version else None)
+        and gate.get("driver_sha256") == (digest(release / "driver.json") if version else None),
         "Production gate changed",
     )
     return gate
 
 
-def command(release, stage, approval=None):
-    release, state, _, _ = load(release)
-    uploader(state)
-    tool.require(not (release / "deployment.json").exists(), "Production already recorded")
-    if stage == "production":
-        preview = preview_record(release, state)
-        tool.require(approval is not None, "Production requires Adam's approval input")
-        value = tool.read(approval)
-        validate_approval(value, state, preview)
-        gate = {
-            "approval": value,
-            "command": upload_argv(release, state, stage),
-            "preview_sha256": digest(release / "preview-upload.json"),
-        }
-        path = release / "production-gate.json"
-        if path.exists():
-            tool.require(
-                tool.read(path) == gate, "Production gate already records different inputs"
-            )
-        else:
-            tool.save(path, gate)
-    print(powershell(upload_argv(release, state, stage)))
-
-
-def record(release, stage, deployment_id, checks_path, ran_at, released_by):
-    release, state, rows, manifest = load(release)
-    uploader(state)
-    tool.require(str(UUID(deployment_id)) == deployment_id, "Use the full deployment UUID")
-    timestamp(ran_at)
-    tool.require(bool(released_by.strip()), "Name who ran the upload")
-    checks = checked_checks(tool.read(checks_path), release, stage)
-    command_args = upload_argv(release, state, stage)
-    event = {
-        "deployment_id": deployment_id,
-        "ran_at": ran_at,
-        "reported_by": released_by,
-        "command": command_args,
-        "checks": checks,
-        "preparation_sha256": state["preparation_sha256"],
-        "evidence_source": "owner-supplied; no hosting or uploader call by driver",
-    }
-    if stage == "preview":
-        tool.require(
-            not (release / "production-gate.json").exists(), "Production gate already exists"
-        )
-        tool.save(release / "preview-upload.json", event)
-        return
-    preview = preview_record(release, state)
-    gate = production_gate(release, state)
-    tool.require(
-        deployment_id not in (preview["deployment_id"], state["spec"]["base_deployment"]),
-        "Production must be a new deployment",
-    )
-    tool.require(
-        datetime.fromisoformat(ran_at.replace("Z", "+00:00"))
-        >= datetime.fromisoformat(gate["approval"]["approved_at"].replace("Z", "+00:00")),
-        "Production upload predates approval",
-    )
+def deployment_record(release, state, preview, gate, event):
+    """The Pages production record: everything in it follows from the verified release, the
+    records before it and the upload event."""
     spec = state["spec"]
-    receipt = {
+    deployment_id = event["deployment_id"]
+    value = {
         "schema": "maimai-release-deployment-1",
-        "released_at": ran_at,
-        "released_by": released_by,
+        "released_at": event["ran_at"],
+        "released_by": event["reported_by"],
         "kind": spec["kind"] + " release",
         "source": {
             "repository": "arussin/maimai-chart-browser",
@@ -393,48 +679,433 @@ def record(release, stage, deployment_id, checks_path, ran_at, released_by):
             + ".maimai-party.pages.dev",
             "rollback_deployment": spec["base_deployment"],
             "rollback_release": spec["base_release"],
-            "files": len(rows),
+            "files": state["verified"]["files"],
             "manifest_sha256": digest(release / "public/manifest.json"),
-            "catalog_default": manifest["default"],
-            "uploader": powershell(command_args),
+            "catalog_default": state["verified"]["catalog_default"],
+            "uploader": powershell(event["command"]),
         },
         "changes": tool.read(release / "review-summary.json"),
         "checks_before_deployment": preview["checks"],
-        "checks_after_deployment": checks,
+        "checks_after_deployment": event["checks"],
         "approval": gate["approval"],
         "upload": event,
         "preparation_sha256": state["preparation_sha256"],
         "workers": "Not managed by this driver",
         "next_release_base": str(release),
     }
+    if "worker" in spec:
+        value["workers"] = "Route Workers are not managed by this driver"
+        value["site_worker"] = {
+            "name": spec["worker"]["name"],
+            "approved_version": gate["approval"]["worker_version"],
+            "base_version": spec["worker"]["base_version"],
+            "serves_production": spec["worker"]["serves_production"],
+            "deploy": "recorded separately in worker-deployment.json, after this",
+        }
     if spec["kind"] == "catalog":
-        receipt["catalog"] = {"version": manifest["default"], "update_run": spec["run"]}
-    tool.save(release / "deployment.json", receipt)
+        value["catalog"] = {
+            "version": state["verified"]["catalog_default"],
+            "update_run": spec["run"],
+        }
+    return value
+
+
+def pages_deployment(release, state, value=None):
+    """The recorded Pages production deployment, checked again every time it is read. For a
+    release with a worker section the whole record is built again and compared, so nothing
+    in it can change unnoticed before the Worker deploy binds it."""
+    gate = production_gate(release, state)
+    value = tool.read(release / "deployment.json") if value is None else value
+    tool.require(
+        value["preparation_sha256"] == state["preparation_sha256"], "Deployment binding changed"
+    )
+    stage_checks(value["checks_after_deployment"], release, state, "production")
+    if "worker" in state["spec"]:
+        preview = preview_record(release, state)
+        upload = value.get("upload")
+        tool.require(isinstance(upload, dict), "Deployment binding changed")
+        pages_upload(upload, release, state, "production", gate["approval"]["approved_at"])
+        tool.require(
+            upload["deployment_id"]
+            not in (preview["deployment_id"], state["spec"]["base_deployment"]),
+            "Production must be a new deployment",
+        )
+        tool.require(
+            value == deployment_record(release, state, preview, gate, upload),
+            "Deployment binding changed",
+        )
+    return value
+
+
+def replaced_version(worker, version_id, receipt, checks):
+    """Which version a Worker deploy replaced, and how that is known. The deploy has already
+    happened when this is read, so the record says what the output shows, and anything
+    other than the expected version needs the operator's account of it in the checks."""
+    replaced = receipt["observed"].get("replaced")
+    one = replaced[0] if isinstance(replaced, list) and len(replaced) == 1 else None
+    tool.require(
+        isinstance(one, dict) and one.get("percent") == 100 and is_uuid(one.get("version")),
+        "The deploy's output does not show one earlier version at 100%, so the rollback "
+        "version is not known",
+    )
+    base = worker["base_version"]
+    found, source = one["version"], "the deploy's output"
+    if found == version_id:
+        # A repeat: the version was already in place, so the output shows nothing earlier.
+        found, source = (
+            checks.get("first_attempt_replaced"),
+            (
+                "the operator's reading of the deployment history (checks.repeated_deploy), "
+                "because this deploy found the version already in place"
+            ),
+        )
+        tool.require(
+            named(checks["checks"].get("repeated_deploy"))
+            and is_uuid(found)
+            and found != version_id,
+            "This deploy found the version already in place, so its output does not show what "
+            "the first attempt replaced. Give that version as first_attempt_replaced in the "
+            "checks, and say under checks.repeated_deploy how the deployment history shows it",
+        )
+    if found == base:
+        return base, source + ": it replaced the specification's base_version"
+    tool.require(
+        named(checks["checks"].get("unexpected_base")),
+        "The deploy replaced "
+        + found
+        + ", not the specification's base_version. Do not repeat the deploy: a repeat would "
+        "hide this. Record why the Worker was at that version, and Adam's decision, under "
+        "checks.unexpected_base",
+    )
+    return found, (
+        source + ": it replaced a version other than the specification's base_version "
+        "(checks.unexpected_base)"
+    )
+
+
+def worker_deploy_facts(release, state, pages, version, value):
+    """A Worker deploy's checks and receipt, validated: its command and what it replaced."""
+    worker = state["spec"]["worker"]
+    command_args = worker_argv(release, state, "worker-deploy", version["version_id"])
+    checks = stage_checks(value.get("checks"), release, state, "worker-deploy")
+    # Pages is published and recorded first, so the fallback is never behind the Worker.
+    receipt = checked_receipt(
+        value.get("receipt"),
+        release,
+        state,
+        "worker-deploy",
+        command_args,
+        value.get("released_at"),
+        pages["released_at"],
+    )
+    tool.require(
+        receipt["observed"].get("deployed")
+        == {"worker": worker["name"], "version": version["version_id"]},
+        "The command's output does not report this version deployed",
+    )
+    rollback, evidence = replaced_version(worker, version["version_id"], receipt, checks)
+    return command_args, rollback, evidence
+
+
+def worker_deployment_record(release, state, value=None):
+    """The recorded Worker deploy, built again and compared every time it is read."""
+    worker = state["spec"]["worker"]
+    pages = pages_deployment(release, state)
+    version = worker_version_record(release, state)
+    value = tool.read(release / "worker-deployment.json") if value is None else value
+    tool.require(isinstance(value, dict), "Worker deployment binding changed")
+    command_args, rollback, evidence = worker_deploy_facts(release, state, pages, version, value)
+    expected = {
+        "schema": "maimai-worker-deployment-1",
+        "worker": worker["name"],
+        "version_id": version["version_id"],
+        "rollback_version": rollback,
+        "rollback_evidence": evidence,
+        "serves_production": worker["serves_production"],
+        "released_at": value["released_at"],
+        "released_by": value.get("released_by"),
+        "command": command_args,
+        "checks": value["checks"],
+        "receipt": value["receipt"],
+        "approval": pages["approval"],
+        "worker_version_sha256": digest(release / "worker-version.json"),
+        "pages_deployment_sha256": digest(release / "deployment.json"),
+        "preparation_sha256": state["preparation_sha256"],
+        "evidence_source": WORKER_EVIDENCE,
+    }
+    tool.require(value == expected, "Worker deployment binding changed")
+    tool.require(named(value["released_by"]), "Name who ran the deploy")
+    return value
+
+
+def stage_argv(release, state, stage):
+    """The stage's command, once the gates before it hold. Approval is checked separately."""
+    worker = "worker" in state["spec"]
+    tool.require(stage in PAGES_STAGES or worker, "This release has no Worker section")
+    if stage == "worker-deploy":
+        # Pages is published and checked first, so the fallback is never behind the Worker.
+        tool.require((release / "deployment.json").exists(), "Publish and record Pages first")
+        tool.require(
+            not (release / "worker-deployment.json").exists(), "Worker deploy already recorded"
+        )
+        pages_deployment(release, state)
+        version = worker_version_record(release, state)["version_id"]
+        return worker_argv(release, state, stage, version)
+    tool.require(not (release / "deployment.json").exists(), "Production already recorded")
+    if stage == "preview":
+        return upload_argv(release, state, stage)
+    preview_record(release, state)
+    if stage == "worker-version":
+        tool.require(
+            not (release / "production-gate.json").exists(), "Production gate already exists"
+        )
+        return worker_argv(release, state, stage)
+    return upload_argv(release, state, stage)
+
+
+def not_ahead(value, what):
+    """A time recorded for a release with a worker section is not in the future: the stage
+    after it may only run later than it, and a recorded time cannot be corrected."""
+    tool.require(
+        moment(value) <= clock() + CLOCK_ALLOWANCE,
+        what + " is later than now; check it and the clock",
+    )
+
+
+def command(release, stage, approval=None):
+    release, state, _, _ = load(release)
+    uploader(state)
+    worker = "worker" in state["spec"]
+    argv = stage_argv(release, state, stage)
+    if stage == "production":
+        preview = preview_record(release, state)
+        tool.require(
+            not worker or (release / "worker-version.json").exists(),
+            "Upload and check the Worker version before asking for approval",
+        )
+        version = worker_version_record(release, state) if worker else None
+        tool.require(approval is not None, "Production requires Adam's approval input")
+        value = tool.read(approval)
+        validate_approval(value, state, preview, version)
+        gate = {
+            "approval": value,
+            "command": argv,
+            "preview_sha256": digest(release / "preview-upload.json"),
+        }
+        if version:
+            gate["worker_version_sha256"] = digest(release / "worker-version.json")
+            gate["driver_sha256"] = digest(release / "driver.json")
+        path = release / "production-gate.json"
+        if path.exists():
+            tool.require(
+                tool.read(path) == gate, "Production gate already records different inputs"
+            )
+        else:
+            if worker:
+                not_ahead(value["approved_at"], "The approval time")
+            tool.save(path, gate)
+    print(powershell(argv))
+    if worker:
+        print(
+            "Run it with: python -B -m scripts.run_release_command --release "
+            + str(release)
+            + " --stage "
+            + stage
+            + " --receipt NEW_FILE_OUTSIDE_THE_RELEASE.json"
+        )
+
+
+def runnable(release, stage):
+    """For run_release_command, at the moment it is about to run a stage: the command, what
+    its receipt is bound to, the account and the time of the gate the command must follow,
+    after every gate has been checked again."""
+    release, state, _, _ = load(release)
+    uploader(state)
+    tool.require(
+        "worker" in state["spec"],
+        "Only a release with a worker section runs its commands through the recorder",
+    )
+    tool.require(stage in RECORDS, "Unknown stage")
+    tool.require(not (release / RECORDS[stage]).exists(), "This stage is already recorded")
+    argv = stage_argv(release, state, stage)
+    not_before = None
+    if stage == "worker-version":
+        not_before = preview_record(release, state)["ran_at"]
+    elif stage == "production":
+        tool.require(
+            (release / "production-gate.json").exists(),
+            "Record Adam's approval with upload-command --stage production first",
+        )
+        gate = production_gate(release, state)
+        tool.require(gate["command"] == argv, "Production gate changed")
+        not_before = gate["approval"]["approved_at"]
+    elif stage == "worker-deploy":
+        not_before = pages_deployment(release, state)["released_at"]
+    return {
+        "release": str(release),
+        "stage": stage,
+        "argv": argv,
+        "bound": receipt_binding(release, state, stage),
+        "account_id": state["spec"]["worker"]["account_id"],
+        "not_before": not_before,
+    }
+
+
+def record_worker(release, state, stage, version_id, checks, event, proof):
+    worker = state["spec"]["worker"]
+    if stage == "worker-version":
+        tool.require(
+            not (release / "production-gate.json").exists(), "Production gate already exists"
+        )
+        value = {
+            **event,
+            "version_id": version_id,
+            "command": worker_argv(release, state, stage),
+            "checks": checks,
+            **proof,
+        }
+        worker_version_record(release, state, value)
+        tool.save(release / "worker-version.json", value)
+        return
+    tool.require((release / "deployment.json").exists(), "Publish and record Pages first")
+    pages = pages_deployment(release, state)
+    version = worker_version_record(release, state)
+    tool.require(version_id == version["version_id"], "Deploy the version that was approved")
+    draft = {"released_at": event["ran_at"], "checks": checks, **proof}
+    command_args, rollback, evidence = worker_deploy_facts(release, state, pages, version, draft)
+    value = {
+        "schema": "maimai-worker-deployment-1",
+        "worker": worker["name"],
+        "version_id": version_id,
+        "rollback_version": rollback,
+        "rollback_evidence": evidence,
+        "serves_production": worker["serves_production"],
+        "released_at": event["ran_at"],
+        "released_by": event["reported_by"],
+        "command": command_args,
+        "checks": checks,
+        **proof,
+        "approval": pages["approval"],
+        "worker_version_sha256": digest(release / "worker-version.json"),
+        "pages_deployment_sha256": digest(release / "deployment.json"),
+        "preparation_sha256": state["preparation_sha256"],
+        "evidence_source": event["evidence_source"],
+    }
+    worker_deployment_record(release, state, value)
+    tool.save(release / "worker-deployment.json", value)
+
+
+def record(
+    release,
+    stage,
+    deployment_id,
+    checks_path,
+    ran_at,
+    released_by,
+    version_id=None,
+    receipt=None,
+):
+    release, state, _, _ = load(release)
+    uploader(state)
+    timestamp(ran_at)
+    tool.require(bool(released_by.strip()), "Name who ran the upload")
+    spec = state["spec"]
+    tool.require(stage in PAGES_STAGES or "worker" in spec, "This release has no Worker section")
+    tool.require(
+        (receipt is not None) == ("worker" in spec),
+        "A release with a worker section records every command with its receipt; other "
+        "releases have none",
+    )
+    proof = {}
+    if receipt is not None:
+        not_ahead(ran_at, "The time given for this stage")
+        proof = {"receipt": tool.read(receipt)}
+    if stage in WORKER_STAGES:
+        tool.require(
+            deployment_id is None and version_id is not None,
+            "A Worker stage is recorded by its version, not a Pages deployment",
+        )
+        tool.require(is_uuid(version_id), "Use the full Worker version UUID")
+        event = {
+            "ran_at": ran_at,
+            "reported_by": released_by,
+            "preparation_sha256": state["preparation_sha256"],
+            "evidence_source": WORKER_EVIDENCE,
+        }
+        checks = stage_checks(tool.read(checks_path), release, state, stage)
+        record_worker(release, state, stage, version_id, checks, event, proof)
+        return
+    tool.require(
+        deployment_id is not None and version_id is None,
+        "A Pages stage is recorded by its deployment",
+    )
+    tool.require(str(UUID(deployment_id)) == deployment_id, "Use the full deployment UUID")
+    checks = stage_checks(tool.read(checks_path), release, state, stage)
+    event = {
+        "deployment_id": deployment_id,
+        "ran_at": ran_at,
+        "reported_by": released_by,
+        "command": upload_argv(release, state, stage),
+        "checks": checks,
+        "preparation_sha256": state["preparation_sha256"],
+        "evidence_source": PAGES_EVIDENCE,
+        **proof,
+    }
+    if stage == "preview":
+        tool.require(
+            not (release / "production-gate.json").exists(), "Production gate already exists"
+        )
+        preview_record(release, state, event)
+        tool.save(release / "preview-upload.json", event)
+        return
+    preview = preview_record(release, state)
+    gate = production_gate(release, state)
+    tool.require(
+        deployment_id not in (preview["deployment_id"], spec["base_deployment"]),
+        "Production must be a new deployment",
+    )
+    tool.require(
+        datetime.fromisoformat(ran_at.replace("Z", "+00:00"))
+        >= datetime.fromisoformat(gate["approval"]["approved_at"].replace("Z", "+00:00")),
+        "Production upload predates approval",
+    )
+    deployment = deployment_record(release, state, preview, gate, event)
+    pages_deployment(release, state, deployment)
+    tool.save(release / "deployment.json", deployment)
 
 
 def retention_extras(state):
     if state["spec"]["kind"] != "catalog":
         return []
     run = tool.checked(state["spec"]["run"])
-    tool.files(run)  # Reject redirected paths before the archiver walks anything.
+    tool.require(run.is_dir(), "Expected an artifact directory: " + str(run))
+    # retain() rejects redirected paths in each input below before the archiver walks it. What
+    # the archiver leaves out (the run's public copy and uploader caches) is not walked.
     for name in ("browser", "package", "registry", "ready.json", "state.json", "attempt.json"):
         tool.require((run / name).exists(), "Missing catalog retention input: " + name)
     return [
-        str(path)
-        for path in sorted(run.iterdir())
-        if path.name not in {"public", ".wrangler", "cache", "node_modules"}
+        str(path) for path in sorted(run.iterdir()) if path.name not in {"public", *ARCHIVE_SKIPS}
     ]
+
+
+def archived(root):
+    """Reject redirected or oddly named paths in what the archiver will walk. It leaves out
+    uploader caches (Wrangler writes one where it runs), so they are left out here too."""
+    root = tool.checked(root)
+    for folder, directories, names in os.walk(root, followlinks=False):
+        directories[:] = [name for name in directories if name not in ARCHIVE_SKIPS]
+        for name in directories:
+            tool.checked(Path(folder) / name)
+        for name in names:
+            path = tool.checked(Path(folder) / name)
+            tool.require(path.is_relative_to(root), "Artifact path escaped its root")
+            tool.relative(path.relative_to(root).as_posix())
 
 
 def retain(release, target, root):
     release, state, _, _ = load(release)
-    production_gate(release, state)
-    deployment = tool.read(release / "deployment.json")
-    tool.require(
-        deployment["preparation_sha256"] == state["preparation_sha256"],
-        "Deployment binding changed",
-    )
-    checked_checks(deployment["checks_after_deployment"], release, "production")
+    pages_deployment(release, state)
+    worker_sha = worker_deployment(release, state)
     target, root = tool.checked(target), tool.checked(root)
     tool.require(
         not target.exists() and not Path(str(target) + ".partial").exists(),
@@ -445,7 +1116,10 @@ def retain(release, target, root):
     for path in [release, *map(Path, extras)]:
         tool.require(path.is_relative_to(root) and path != root, "Retention input outside root")
         tool.require(not target.is_relative_to(path), "Archive must be outside retained inputs")
-        tool.files(path) if path.is_dir() else tool.checked(path)
+        if path.is_dir():
+            archived(path)
+        else:
+            tool.relative(tool.checked(path).name)
     script = Path(__file__).with_name("retain_release_state.py")
     result = subprocess.run(  # noqa: S603 -- fixed local Python script; never uploader
         [
@@ -466,14 +1140,28 @@ def retain(release, target, root):
     tool.require(receipt["archive_sha256"] == file_digest(target), "Archive digest mismatch")
     tool.save(
         release / "retention.json",
-        {**receipt, "extras": extras, "deployment_sha256": digest(release / "deployment.json")},
+        {
+            **receipt,
+            "extras": extras,
+            "deployment_sha256": digest(release / "deployment.json"),
+            **({"worker_deployment_sha256": worker_sha} if worker_sha else {}),
+        },
     )
     print(json.dumps(receipt, indent=2))
 
 
-def file_digest(path):
-    import hashlib
+def worker_deployment(release, state):
+    """The recorded Worker deploy's digest, or None for a release with no Worker section."""
+    if "worker" not in state["spec"]:
+        return None
+    tool.require(
+        (release / "worker-deployment.json").exists(), "Record the Worker deploy before retaining"
+    )
+    worker_deployment_record(release, state)
+    return digest(release / "worker-deployment.json")
 
+
+def file_digest(path):
     value = hashlib.sha256()
     with tool.checked(path).open("rb") as stream:
         for block in iter(lambda: stream.read(1024**2), b""):
@@ -486,28 +1174,36 @@ def status(release):
     if not (release / "driver.json").exists():
         return {"next_gate": "prepare in a fresh folder", "complete": []}
     release, state, _, _ = load(release)
+    worker = "worker" in state["spec"]
     done = ["prepare"]
     if not (release / "preview-upload.json").exists():
         return {"complete": done, "next_gate": "preview upload and checks"}
     preview_record(release, state)
     done.append("preview upload and checks")
+    if worker:
+        if not (release / "worker-version.json").exists():
+            return {"complete": done, "next_gate": "Worker version upload and checks"}
+        worker_version_record(release, state)
+        done.append("Worker version upload and checks")
     if not (release / "production-gate.json").exists():
         return {"complete": done, "next_gate": "Adam's production approval"}
     production_gate(release, state)
     done.append("production approval recorded")
     if not (release / "deployment.json").exists():
         return {"complete": done, "next_gate": "production upload and checks"}
-    deployment = tool.read(release / "deployment.json")
-    tool.require(
-        deployment["preparation_sha256"] == state["preparation_sha256"], "Deployment changed"
-    )
-    checked_checks(deployment["checks_after_deployment"], release, "production")
+    pages_deployment(release, state)
     done.append("production recorded")
+    if worker:
+        if not (release / "worker-deployment.json").exists():
+            return {"complete": done, "next_gate": "Worker deploy and checks"}
+        worker_deployment_record(release, state)
+        done.append("Worker deploy recorded")
     if not (release / "retention.json").exists():
         return {"complete": done, "next_gate": "retain"}
     retained = tool.read(release / "retention.json")
     tool.require(
-        retained["deployment_sha256"] == digest(release / "deployment.json"),
+        retained["deployment_sha256"] == digest(release / "deployment.json")
+        and retained.get("worker_deployment_sha256") == worker_deployment(release, state),
         "Retained deployment receipt changed",
     )
     tool.require(
@@ -532,12 +1228,19 @@ def main():
         item = sub.add_parser(name)
         item.add_argument("--release", type=Path, required=True)
         if name in ("upload-command", "record"):
-            item.add_argument("--stage", choices=("preview", "production"), required=True)
+            item.add_argument("--stage", choices=tuple(RECORDS), required=True)
         if name == "upload-command":
             item.add_argument("--approval", type=Path)
         if name == "record":
-            for flag in ("deployment-id", "checks", "ran-at", "released-by"):
+            for flag in ("checks", "ran-at", "released-by"):
                 item.add_argument("--" + flag, required=True)
+            item.add_argument("--deployment-id", help="Pages stages: the deployment UUID")
+            item.add_argument("--version-id", help="Worker stages: the Worker version UUID")
+            item.add_argument(
+                "--receipt",
+                type=Path,
+                help="A release with a worker section: the receipt run_release_command wrote",
+            )
         if name == "retain":
             item.add_argument("--target", type=Path, required=True)
             item.add_argument("--root", type=Path, required=True)

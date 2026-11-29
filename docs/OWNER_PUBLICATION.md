@@ -33,7 +33,8 @@ Every release since November 22, 2026 has been assembled over the previous
 release with these owner scripts, so that no published path disappears. They
 were kept outside the repository at first and were added here on November 23.
 None of them uploads, deploys, changes an account or deletes anything, and each
-refuses to write into an existing folder. Run them with `python -B` and
+refuses to write into an existing folder. The one tool that does run an upload
+is `scripts/run_release_command.py`, described with the release driver below. Run them with `python -B` and
 `PYTHONPATH=<repo>/src;<repo>`.
 
 - `scripts/prepare_interface_release.py` assembles an interface-only release.
@@ -197,6 +198,196 @@ or an archive inside its own inputs. The archive's hash is checked and recorded;
 `status` checks it again. Retention is a local archive check, not backup recovery
 acceptance. Status leaves the production record and `WORKSPACE-RETENTION.md`
 updates as an explicit final owner gate; it never silently marks them done.
+
+#### Publishing one Worker version beside Pages
+
+A specification with a `worker` section also publishes the release as one
+version of a Worker with static assets, for the move from Pages to a Worker.
+Without the section nothing below applies: a release is prepared, recorded and
+retained exactly as before, with no receipts.
+
+```json
+"worker": {
+  "name": "maimai-party-site",
+  "compatibility_date": "2026-11-27",
+  "account_id": "THE_32_CHARACTER_ACCOUNT_IDENTIFIER",
+  "base_version": "UUID_OF_THE_WORKER_VERSION_DEPLOYED_NOW",
+  "serves_production": false
+}
+```
+
+- `account_id` is the account every command of the release runs on.
+- `base_version` is the Worker version deployed at 100% when the release is
+  prepared. Read it with `node WRANGLER deployments status --name
+  maimai-party-site`. When the base release recorded a Worker deploy, it must
+  be that version. The deploy's own output then shows which version it
+  replaced, and that decides the recorded rollback version (below).
+- `serves_production` says which host answers `maimai.party`: `false` while that
+  is still Pages, `true` from the first release after the route to the Worker
+  is added.
+
+**Once, before the first such release.** The Worker has to exist already:
+`wrangler versions upload` works only for a Worker that has been deployed once.
+That first `wrangler deploy` (a placeholder, no route, no `workers.dev` address)
+is a separate account action with its own approval. It is not part of any
+release, and the driver never prints `wrangler deploy`. Afterwards `wrangler
+deploy` is never run for this Worker again, because it would reset the Worker's
+routes to whatever its file says. The version that first deploy created is the
+`base_version` of the first release.
+
+`prepare` writes `worker.jsonc` into the release folder: the Worker's name, the
+release's `public` folder as its assets, `auto-trailing-slash` and `404-page`
+handling, no `workers.dev` address, version addresses on, and no route.
+Versions never touch routes; the production route is added and removed by its
+own recorded action, never by a release. The file is bound like the rest of the
+release: a changed copy is refused.
+
+Pages stays first at every step, so the fallback is never behind the Worker:
+
+1. Pages preview: upload, check and record it.
+2. **Worker version.** `wrangler versions upload`. Check the version at its
+   version address (the full sweep in
+   [Comparing a host with a release](HOSTING_COMPARISON.md), plus the browser
+   checks). The checks JSON must carry a `comparison` entry.
+3. Approval. The approval JSON also needs `worker_version`, the version that was
+   checked. Approval of a different version, or of none, is refused.
+4. Pages production: upload, check and record it.
+5. **Worker deploy.** `wrangler versions deploy UUID@100% -y`, refused until
+   Pages production is recorded. The checks JSON must carry a
+   `deployment_status` entry: what `wrangler deployments status --name
+   maimai-party-site` showed afterwards.
+6. `retain` and `status` then require the Worker deploy to be recorded too.
+
+Whichever host answers `maimai.party` must show the release's manifest there.
+The other is checked at its own address:
+
+| Checks for | `serves_production: false` | `serves_production: true` |
+| --- | --- | --- |
+| Pages production | `manifest_sha256` from the deployment address and `live_manifest_sha256` from `maimai.party`, as before | `manifest_sha256` from the Pages deployment address only |
+| Worker deploy | `manifest_sha256` from the version address, `deployment_status` | `manifest_sha256` from the version address, `live_manifest_sha256` from `maimai.party`, `deployment_status`, and a `comparison` entry for the production sample |
+
+Every command of such a release, the two Pages uploads included, is run by the
+recorder and recorded with the receipt it writes:
+
+```text
+python -B -m scripts.release_driver upload-command --release RELEASE --stage worker-version
+python -B -m scripts.run_release_command --release RELEASE --stage worker-version --receipt version-receipt.json
+python -B -m scripts.release_driver record --release RELEASE --stage worker-version --version-id UUID --checks version-checks.json --ran-at 2026-11-23T12:40:00Z --released-by OPERATOR --receipt version-receipt.json
+```
+
+The stages are `preview`, `worker-version`, `production` and `worker-deploy`.
+Pages stages are recorded with `--deployment-id`, Worker stages with
+`--version-id`. `--ran-at` is when the upload was reported done: copy the
+receipt's `finished_at` or give a later time. A time more than five minutes
+later than now is refused: a recorded time cannot be corrected, and the next
+command does not run until that time has passed. The same holds for the
+approval's `approved_at`. For
+`production`, record the approval first with `upload-command --stage
+production --approval approval.json`. Keep receipt files outside the
+repository and outside the release folder; the recorder refuses one inside
+the release, where it would be published or archived.
+
+`run_release_command` is not given a command. It asks the driver for the
+stage's command at that moment, after the driver has verified the release's
+files, the reviewed Node and Wrangler, and every gate before the stage; a stage
+that is already recorded does not run again, and neither does one whose
+preceding gate is dated later than now. It then runs the command without a
+shell, in the release folder, on the account from the specification, and
+refuses when the environment names another account or when a Wrangler
+configuration file sits in that folder or above it. Wrangler's output is shown
+with email addresses and the common written forms of a credential masked.
+That masking is a courtesy, not a guarantee: treat what the recorder prints as
+private. None of the output is kept, and the recorder never reads a
+credential. Wrangler leaves a small `.wrangler` cache in the release folder,
+which the archive skips.
+
+The receipt file is created before the command starts and completed when it
+ends. It holds the release, the stage, the exact arguments, the account, the
+start and finish times to the microsecond, the exit status and the SHA-256 of
+what the run was bound to: `driver.json` (and so the whole specification,
+the `worker` section included), the preparation, the inventory,
+`worker.jsonc`, Node, Wrangler and every record made before the stage. From
+the output it keeps only the Pages deployment's address prefix, the Worker
+version ID, and for a deploy the version reported deployed and the version it
+replaced.
+
+`record` refuses a receipt that is for another release, stage, command or
+account, or that was made before the specification or an earlier record
+changed; a run that failed or did not finish; times out of order (a command
+starts after the gate before it, finishes, and is then reported); and an
+upload whose output names a different deployment or version. Every later gate
+of such a release builds each record again from the release and the records
+before it and compares, so a record edited afterwards is refused too.
+
+The Worker deploy's own output shows which version it replaced, and the
+record's `rollback_version` and `rollback_evidence` follow from that:
+
+- It replaced `base_version`: recorded as it is. This is the ordinary case.
+- It replaced some other version: someone deployed in between. The deploy has
+  already happened, so the record names the version that was really replaced
+  as the rollback version, and is accepted only with an `unexpected_base`
+  entry in the checks saying why the Worker was at that version and what Adam
+  decided. Do not repeat the deploy to get past this: a repeat finds the new
+  version in place and hides what the first one replaced. Both this entry and
+  `repeated_deploy` below must be written explanations, not `true`.
+- It found the approved version already in place (a repeat after a run that
+  was cut short): the output cannot show what the first attempt replaced. Read
+  that from the deployment history (`node WRANGLER deployments list --name
+  maimai-party-site`) or from the first attempt's receipt. The checks JSON then
+  needs `first_attempt_replaced`, the UUID of that version, beside
+  `manifest_sha256`, and a `repeated_deploy` entry saying how the history shows
+  it. The record says that the rollback version rests on that reading. If that
+  version is not `base_version`, the `unexpected_base` entry is needed as well.
+- Anything else, such as two versions sharing traffic, is refused.
+
+What a receipt does not prove: it is an unsigned local file. The account is the
+one the command was told to use, not one read back from Cloudflare. The checks
+are still the operator's observations. The facts taken from the output are read
+from whole lines as Wrangler 4.135.0 prints them, so after the reviewed
+Wrangler changes, rehearse the four commands against a test Worker and project
+before a production release: a line that can no longer be read means a
+finished command that cannot be recorded. Receipts stay outside the
+repository.
+
+**When a command does not finish cleanly.** The receipt says what happened:
+
+- `completed` with a non-zero exit status: the command failed, but look
+  before repeating, as below: a command can fail after part of it took effect.
+- `not-started`: nothing ran.
+- `interrupted`, or still `started` (the recorder itself was stopped): the
+  command may or may not have taken effect. Look before repeating: `node
+  WRANGLER deployments status --name maimai-party-site`, `node WRANGLER
+  versions list --name maimai-party-site`, and the Pages deployment list.
+
+After looking, a stage is repeated with a new receipt file. A repeated Pages
+upload makes another deployment of the same files; record the one the receipt
+names. A repeated version upload makes another version that serves nothing
+until deployed; check, approve and deploy the one the receipt names. A
+repeated deploy of the approved version should find it already at 100%, which
+is the `repeated_deploy` case above. That last case has not been run against
+Wrangler 4.135.0: every deploy in the retained runs replaced a different
+version. Rehearse it on a test Worker before relying on it. Never repeat a
+deploy that `record` refused because of the version it replaced.
+
+**When Pages production is published and the Worker deploy cannot be
+recorded,** `status` stays at "Worker deploy and checks" and `retain` refuses.
+There are two supported ends, and Adam decides between them. Either finish
+it: if the deploy did not take effect, fix the cause and repeat it; if it
+took effect and replaced another version, record it with the
+`unexpected_base` entry and do not repeat it. Or take both hosts back: roll Pages back to the
+release's `rollback_deployment` (see Rollback below) and, if the Worker deploy
+took effect, deploy again the version it replaced. That is the version under
+`observed.replaced` in the receipt of the first deploy that took effect; it is
+`base_version` unless someone deployed in between. The receipt of a repeat
+names the approved version itself and is no use for this: go by the first
+receipt or the deployment history. The release folder is then kept as evidence, not retained, and the next
+release is built on the same base as this one. A release is never left on one
+host only.
+
+While releases go to both hosts, every release carries the section. A release
+without it leaves the Worker one release behind Pages. That is tolerable only
+while Pages still answers `maimai.party`, and the next release then names
+whatever version the Worker has as its `base_version`.
 
 To automate hosting observations later, a separately authorized broker/connector
 would need to return the plan, Pages upload setting, production deployment and
@@ -367,6 +558,22 @@ This procedure was exercised at launch using the two production IDs above.
 Cloudflare also permits restoring a newer successful production deployment after
 a rollback; preview deployments are not rollback targets. See the
 [Cloudflare rollback instructions](https://developers.cloudflare.com/pages/configuration/rollbacks/).
+
+While releases are also published as a Worker version (see "Publishing one
+Worker version beside Pages"), a rollback takes both hosts back. The Worker's
+previous version is `rollback_version` in the release's
+`worker-deployment.json`. Deploy it again with the reviewed Wrangler:
+
+```text
+node REVIEWED_WRANGLER_ENTRY versions deploy ROLLBACK_VERSION@100% -y --name maimai-party-site --message "roll back"
+node REVIEWED_WRANGLER_ENTRY deployments status --name maimai-party-site
+```
+
+Both this and `wrangler rollback` were rehearsed on a test Worker on 29
+November 2026, and the earlier version was being served again within about a
+second, measured from one location. Roll back first whichever host answers
+`maimai.party`. Neither command touches routes. Like any deploy, it needs the
+owner's word.
 
 Existing reports, archived inputs, personal snapshots and the live history
 service remain unchanged. This release requires no historical backfill.

@@ -4,14 +4,20 @@ import argparse
 import copy
 import gzip
 import io
+import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import ClassVar
 from unittest.mock import patch
 
 from scripts import prepare_interface_release as tool
 from scripts import release_driver as driver
+from scripts import run_release_command as runner
 
 NS = 'xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"'
 
@@ -31,6 +37,155 @@ def sitemap(rows):
         )
         + "</urlset>"
     ).encode()
+
+
+STAND_IN_WRANGLER = '''\
+"""Stands in for Wrangler in tests: logs how it was called and prints what it is told to."""
+import json
+import os
+import sys
+from pathlib import Path
+
+here = Path(__file__).parent
+args = sys.argv[1:]
+if args[0] == "pages":
+    kind = "production" if args[args.index("--branch") + 1] == "main" else "preview"
+else:
+    kind = "worker-version" if args[1] == "upload" else "worker-deploy"
+names = ("CLOUDFLARE_ACCOUNT_ID", "CI", "WRANGLER_SEND_METRICS", "WRANGLER_LOG", "COLUMNS")
+call = {"kind": kind, "args": args, "cwd": os.getcwd()}
+call["env"] = {name: os.environ.get(name) for name in names}
+with (here / "calls.jsonl").open("a", encoding="utf-8") as log:
+    log.write(json.dumps(call) + "\\n")
+# Wrangler leaves a small cache where it runs.
+(Path.cwd() / ".wrangler/cache").mkdir(parents=True, exist_ok=True)
+(Path.cwd() / ".wrangler/cache/pages.json").write_text("{}", "utf-8")
+answer = json.loads((here / "answers.json").read_text("utf-8"))[kind]
+sys.stdout.reconfigure(encoding="utf-8")
+print("\\n".join(answer["lines"]))
+sys.exit(answer["code"])
+'''
+
+
+def upload_transcript(version, worker="maimai-party-site"):
+    """What Wrangler 4.135.0 printed for a version upload on November 29, 2026."""
+    return [
+        "",
+        " \u26c5\ufe0f wrangler 4.135.0 (update available 4.169.1)",
+        "\u2500" * 47,
+        "\U0001f300 Building list of assets...",
+        "\u2728 Read 47569 files from the assets directory C:\\release\\public",
+        "\U0001f300 Starting asset upload...",
+        "\U0001f300 Found 3 new or modified static assets to upload. Proceeding with upload...",
+        "+ /media/probe-2.webp",
+        "Uploaded 1 of 3 assets",
+        "\u2728 Success! Uploaded 3 files (38868 already uploaded) (1.19 sec)",
+        "",
+        "Total Upload: 0.34 KiB / gzip: 0.24 KiB",
+        "Worker Startup Time: 0 ms",
+        "Uploaded " + worker + " (53.73 sec)",
+        "Worker Version ID: " + version,
+        "Version Preview URL: https://" + version[:8] + "-" + worker + ".example.workers.dev",
+        "",
+        "To deploy this version to production traffic use the command wrangler versions deploy",
+    ]
+
+
+def deploy_transcript(current, version, worker="maimai-party-site"):
+    """What Wrangler 4.135.0 printed for a version deploy on November 29, 2026."""
+    return [
+        "",
+        " \u26c5\ufe0f wrangler 4.135.0 (update available 4.169.1)",
+        "\u2500" * 47,
+        "\u256d Deploy Worker Versions by splitting traffic between multiple versions",
+        "\u2502",
+        "\u251c Fetching latest deployment",
+        "\u2502",
+        "\u251c Your current deployment has 1 version(s):",
+        "\u2502",
+        "\u2502 (100%) " + current,
+        "\u2502       Created:  2026-11-29T18:21:20.637178Z",
+        "\u2502           Tag:  -",
+        "\u2502       Message:  interface release bbbbbbbbbbbb",
+        "\u2502",
+        "\u251c Fetching versions",
+        "\u2502",
+        "\u251c Which version(s) do you want to deploy?",
+        "\u251c 1 Worker Version(s) selected",
+        "\u2502",
+        "\u251c     Worker Version 1:  " + version,
+        "\u2502              Created:  2026-11-29T18:25:00.594828Z",
+        "\u2502                  Tag:  -",
+        "\u2502              Message:  interface release aaaaaaaaaaaa",
+        "\u2502",
+        "\u251c\u200aWhat percentage of traffic should Worker Version 1 receive?",
+        "\u251c\u200a100% of traffic",
+        "\u251c",
+        "\u251c Add a deployment message",
+        "\u2502 Deployment message interface release aaaaaaaaaaaa",
+        "\u2502",
+        "\u251c Deploying 1 version(s)",
+        "\u2502",
+        "\u2502 No non-versioned settings to sync. Skipping...",
+        "\u2502",
+        "\u2570\u200a SUCCESS \u200aDeployed "
+        + worker
+        + " version "
+        + version
+        + " at 100% (0.36 sec)",
+    ]
+
+
+class CutShort:
+    """Stands in for a process whose output ends with the operator's Ctrl-C."""
+
+    events: ClassVar[list[str]] = []
+
+    def __init__(self, *args, **kwargs):
+        self.stdout = self
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        raise KeyboardInterrupt
+
+    def terminate(self):
+        self.events.append("terminate")
+
+    def wait(self, timeout=None):
+        self.events.append("wait")
+        return -15
+
+    def kill(self):
+        self.events.append("kill")
+
+    def close(self):
+        self.events.append("close")
+
+
+class Stubborn(CutShort):
+    """One that also ignores the request to stop."""
+
+    def wait(self, timeout=None):
+        self.events.append("wait")
+        if timeout is not None:
+            raise subprocess.TimeoutExpired("wrangler", timeout)
+        return -9
+
+
+class Broken(CutShort):
+    """One whose output cannot be read any further."""
+
+    def __next__(self):
+        raise RuntimeError("the pipe broke")
+
+
+class Closed(io.StringIO):
+    """Somewhere output can no longer be shown."""
+
+    def write(self, text):
+        raise OSError("closed")
 
 
 class Acceptance(unittest.TestCase):
@@ -439,6 +594,1105 @@ class DriverGates(unittest.TestCase):
         self.addCleanup(binding.stop)
         self.pre_id = "11111111-1111-4111-8111-111111111111"
         self.prod_id = "22222222-2222-4222-8222-222222222222"
+        # No account from the caller's shell reaches the recorder, and the fictional morning
+        # used below lies in the past of a fixed clock.
+        environment = patch.dict(os.environ)
+        environment.start()
+        self.addCleanup(environment.stop)
+        os.environ.pop("CLOUDFLARE_ACCOUNT_ID", None)
+        noon = datetime(2026, 11, 23, 12, tzinfo=UTC)
+        self.clock = patch.object(driver, "clock", return_value=noon)
+        self.clock.start()
+        self.addCleanup(self.clock.stop)
+
+    # --- A release that also publishes one Worker version -------------------------------
+
+    ACCOUNT = "0" * 31 + "1"
+    VERSION = "33333333-3333-4333-8333-333333333333"
+    EARLIER = "44444444-4444-4444-8444-444444444444"
+    WORKER = {
+        "name": "maimai-party-site",
+        "compatibility_date": "2026-11-27",
+        "account_id": ACCOUNT,
+        "base_version": EARLIER,
+        "serves_production": False,
+    }
+    # A fictional release morning. Each command starts, finishes and is reported, and the
+    # approval at 02:00 falls between the Worker version and Pages production.
+    TIMES = {
+        "preview": ("00:50", "00:55", "01:00"),
+        "worker-version": ("01:10", "01:30", "01:35"),
+        "production": ("02:10", "02:20", "03:00"),
+        "worker-deploy": ("03:05", "03:06", "03:10"),
+    }
+
+    def at(self, clock):
+        return "2026-11-23T" + clock + ":00Z"
+
+    def prepare_with_worker(self, kind="interface", **worker):
+        self.spec = {**self.spec, "worker": {**self.WORKER, **worker}}
+        return self.prepare(kind)
+
+    def expected_argv(self, stage, kind=None):
+        """Each stage's command written out, not taken from the driver."""
+        spec = tool.read(self.release / "driver.json")["spec"]
+        start = [spec["node"], spec["wrangler"]]
+        message = ["--message", (kind or spec["kind"]) + " release " + "a" * 12]
+        if stage == "worker-version":
+            config = str(self.release / "worker.jsonc")
+            return [*start, "versions", "upload", "--config", config, *message]
+        if stage == "worker-deploy":
+            which = [self.VERSION + "@100%", "-y", "--name", "maimai-party-site"]
+            return [*start, "versions", "deploy", *which, *message]
+        return [
+            *start,
+            "pages",
+            "deploy",
+            str(self.release / "public"),
+            "--project-name",
+            "maimai-party",
+            "--branch",
+            "main" if stage == "production" else "review-test",
+            "--commit-hash",
+            "a" * 40,
+            "--commit-dirty=false",
+            "--no-bundle",
+        ]
+
+    def observed(self, stage):
+        return {
+            "preview": {"pages_deployment": self.pre_id[:8]},
+            "production": {"pages_deployment": self.prod_id[:8]},
+            "worker-version": {"worker_version": self.VERSION},
+            "worker-deploy": {
+                "deployed": {"worker": "maimai-party-site", "version": self.VERSION},
+                "replaced": [{"version": self.EARLIER, "percent": 100}],
+            },
+        }[stage]
+
+    def receipt(self, stage, name=None, /, **changes):
+        """A receipt as the recorder writes it, for a run on the fictional morning."""
+        state = tool.read(self.release / "driver.json")
+        value = {
+            "schema": "maimai-release-command-receipt-1",
+            "outcome": "completed",
+            "release": str(self.release),
+            "stage": stage,
+            "argv": self.expected_argv(stage),
+            "bound": driver.receipt_binding(self.release, state, stage),
+            "account_id": self.ACCOUNT,
+            "account_source": runner.ACCOUNT_SOURCE,
+            "started_at": self.at(self.TIMES[stage][0]),
+            "exit_code": 0,
+            "finished_at": self.at(self.TIMES[stage][1]),
+            "seconds": 240.5,
+            "observed": self.observed(stage),
+            "output_lines": 12,
+        }
+        path = self.root / (name or stage + "-receipt.json")
+        path.write_text(json.dumps({**value, **changes}), "utf-8")
+        return path
+
+    def worker_checks(self, stage, **extra):
+        checks = {
+            "worker-version": {"browser": "checked", "comparison": "passed"},
+            "worker-deploy": {"browser": "checked", "deployment_status": "this version at 100%"},
+        }[stage]
+        return self.checks(stage + "-checks.json", **{"checks": checks, **extra})
+
+    def record_worker_stage(self, stage, wrong=None, **changes):
+        values = {
+            "deployment_id": None,
+            "checks_path": self.worker_checks(stage),
+            "ran_at": self.at(self.TIMES[stage][2]),
+            "released_by": "owner",
+            "version_id": self.VERSION,
+        }
+        if "receipt" not in changes:
+            values["receipt"] = self.receipt(stage, **(wrong or {}))
+        driver.record(self.release, stage, **{**values, **changes})
+
+    def record_version(self, wrong=None, **changes):
+        self.record_worker_stage("worker-version", wrong, **changes)
+
+    def record_deploy(self, wrong=None, **changes):
+        self.record_worker_stage("worker-deploy", wrong, **changes)
+
+    def approve_again(self, **extra):
+        # The approval file is written before it is judged, so a refused one is cleared.
+        (self.root / "approval.json").unlink(missing_ok=True)
+        self.approve(**extra)
+
+    def through(self, stage):
+        """Record every stage up to and including the named one."""
+        steps = (
+            ("preview", self.preview),
+            ("worker-version", self.record_version),
+            ("approval", lambda: self.approve_again(worker_version=self.VERSION)),
+            ("production", self.production),
+            ("worker-deploy", self.record_deploy),
+        )
+        for name, step in steps:
+            step()
+            if name == stage:
+                return
+        raise AssertionError("Unknown stage: " + stage)
+
+    def quiet(self, stage, **options):
+        with patch.object(sys, "stdout", io.StringIO()) as output:
+            driver.command(self.release, stage, **options)
+        return output.getvalue()
+
+    def next_gate(self):
+        return driver.status(self.release)["next_gate"]
+
+    def refused_while(self, name, change, message, action=None):
+        """Change one recorded file, expect the next read of it to be refused, restore it."""
+        path = self.release / name
+        original = path.read_text("utf-8")
+        value = json.loads(original)
+        change(value)
+        path.write_text(json.dumps(value), "utf-8")
+        try:
+            with self.subTest(file=name, message=message):
+                with self.assertRaisesRegex(ValueError, message):
+                    (action or (lambda: driver.status(self.release)))()
+        finally:
+            path.write_text(original, "utf-8")
+
+    def test_worker_section_is_validated_and_its_configuration_is_generated_and_bound(self):
+        good = self.WORKER
+        for worker in (
+            {**good, "name": "Site"},
+            {**good, "name": "site-"},
+            {**good, "compatibility_date": "27 November"},
+            {**good, "compatibility_date": "2026-02-30"},
+            {**good, "account_id": "not-an-account"},
+            {**good, "account_id": self.ACCOUNT.upper() + "F"},
+            {**good, "base_version": "none"},
+            {**good, "base_version": "{" + self.EARLIER + "}"},
+            {**good, "serves_production": "no"},
+            {name: value for name, value in good.items() if name != "base_version"},
+            {**good, "routes": ["maimai.party/*"]},
+            "site",
+        ):
+            with self.subTest(worker=worker), self.assertRaisesRegex(ValueError, "[Ww]orker"):
+                driver.validate_spec({**self.spec, "worker": worker})
+        # The version this release replaces is the one its base release deployed.
+        earlier = self.base / "worker-deployment.json"
+        tool.save(earlier, {"worker": good["name"], "version_id": self.VERSION})
+        with self.assertRaisesRegex(ValueError, "not the version its base release deployed"):
+            driver.validate_spec({**self.spec, "worker": good})
+        earlier.unlink()
+        tool.save(earlier, {"worker": good["name"], "version_id": self.EARLIER})
+        self.assertEqual(driver.validate_spec({**self.spec, "worker": good})["worker"], good)
+        earlier.unlink()
+        state = self.prepare_with_worker()
+        config = tool.read(self.release / "worker.jsonc")
+        self.assertEqual(
+            config,
+            {
+                "name": "maimai-party-site",
+                "compatibility_date": "2026-11-27",
+                "assets": {
+                    "directory": (self.release / "public").as_posix(),
+                    "html_handling": "auto-trailing-slash",
+                    "not_found_handling": "404-page",
+                },
+                "workers_dev": False,
+                "preview_urls": True,
+                "observability": {"enabled": False},
+            },
+        )
+        self.assertEqual(
+            state["worker_config_sha256"], driver.digest(self.release / "worker.jsonc")
+        )
+        (self.release / "worker.jsonc").write_text('{"name": "other"}\n', "utf-8")
+        with self.assertRaisesRegex(ValueError, "Worker configuration changed"):
+            driver.status(self.release)
+
+    def test_a_release_without_a_worker_section_is_recorded_as_before(self):
+        self.prepare()
+        self.assertFalse((self.release / "worker.jsonc").exists())
+        with self.assertRaisesRegex(ValueError, "other releases have none"):
+            self.preview(receipt=self.root / "hosting.json")
+        self.preview()
+        for stage in ("worker-version", "worker-deploy"):
+            with self.subTest(stage=stage), self.assertRaisesRegex(ValueError, "no Worker section"):
+                self.quiet(stage)
+        with self.assertRaisesRegex(ValueError, "no Worker section"):
+            driver.record(
+                self.release,
+                "worker-version",
+                None,
+                self.checks("c.json"),
+                "2026-11-23T01:35:00Z",
+                "owner",
+                version_id=self.VERSION,
+            )
+        with self.assertRaisesRegex(ValueError, "only when there is one"):
+            self.approve_again(worker_version=self.VERSION)
+        self.assertNotIn("run_release_command", self.quiet("preview"))
+        with self.assertRaisesRegex(ValueError, "Only a release with a worker section"):
+            runner.run(self.release, "preview", self.root / "never.json", echo=False)
+        self.assertFalse((self.root / "never.json").exists())
+        # The gate and the deployment record keep the shape they had before the Worker path,
+        # so a release that was under way when the driver changed can be resumed.
+        self.approve_again()
+        gate = tool.read(self.release / "production-gate.json")
+        self.assertEqual(set(gate), {"approval", "command", "preview_sha256"})
+        self.approve_again()
+        self.production()
+        deployment = tool.read(self.release / "deployment.json")
+        self.assertNotIn("site_worker", deployment)
+        self.assertNotIn("receipt", deployment["upload"])
+        self.assertEqual(deployment["workers"], "Not managed by this driver")
+        self.assertEqual(self.next_gate(), "retain")
+
+    def test_complete_flow_with_a_worker_version_keeps_pages_first(self):
+        self.prepare_with_worker()
+        self.assertEqual(self.next_gate(), "preview upload and checks")
+        # The Worker version is uploaded only after the Pages preview is checked.
+        with self.assertRaises((ValueError, OSError)):
+            self.quiet("worker-version")
+        with self.assertRaisesRegex(ValueError, "records every command with its receipt"):
+            self.preview(receipt=None)
+        self.preview()
+        self.assertEqual(self.next_gate(), "Worker version upload and checks")
+        with self.assertRaisesRegex(ValueError, "before asking for approval"):
+            self.approve_again(worker_version=self.VERSION)
+        printed = self.quiet("worker-version")
+        self.assertIn(driver.powershell(self.expected_argv("worker-version")), printed)
+        self.assertIn("scripts.run_release_command", printed)
+        self.assertIn("--stage worker-version", printed)
+        self.record_version()
+        with self.assertRaises(FileExistsError):
+            self.record_version()
+        self.assertEqual(self.next_gate(), "Adam's production approval")
+        # The approval names the Worker version that was checked.
+        for approval in ({}, {"worker_version": self.EARLIER}):
+            with (
+                self.subTest(approval=approval),
+                self.assertRaisesRegex(ValueError, "Worker version"),
+            ):
+                self.approve_again(**approval)
+        with self.assertRaisesRegex(ValueError, "predates a checked upload"):
+            self.approve_again(worker_version=self.VERSION, approved_at=self.at("01:20"))
+        self.approve_again(worker_version=self.VERSION)
+        gate = tool.read(self.release / "production-gate.json")
+        self.assertEqual(
+            (gate["worker_version_sha256"], gate["driver_sha256"]),
+            (
+                driver.digest(self.release / "worker-version.json"),
+                driver.digest(self.release / "driver.json"),
+            ),
+        )
+        with self.assertRaisesRegex(ValueError, "Production gate already exists"):
+            self.quiet("worker-version")
+        with self.assertRaisesRegex(ValueError, "Production gate already exists"):
+            self.record_version()
+        # The Worker is deployed only after Pages production is recorded.
+        with self.assertRaisesRegex(ValueError, "Publish and record Pages first"):
+            self.quiet("worker-deploy")
+        with self.assertRaisesRegex(ValueError, "Publish and record Pages first"):
+            self.record_worker_stage("worker-deploy", receipt=self.root / "hosting.json")
+        self.production()
+        deployment = tool.read(self.release / "deployment.json")
+        self.assertEqual(
+            deployment["site_worker"],
+            {
+                "name": "maimai-party-site",
+                "approved_version": self.VERSION,
+                "base_version": self.EARLIER,
+                "serves_production": False,
+                "deploy": "recorded separately in worker-deployment.json, after this",
+            },
+        )
+        self.assertEqual(deployment["upload"]["receipt"]["stage"], "production")
+        self.assertEqual(self.next_gate(), "Worker deploy and checks")
+        with self.assertRaisesRegex(ValueError, "Record the Worker deploy before retaining"):
+            driver.retain(self.release, self.root / "archive.zip", self.root)
+        printed = self.quiet("worker-deploy")
+        self.assertIn(driver.powershell(self.expected_argv("worker-deploy")), printed)
+        self.record_deploy()
+        recorded = tool.read(self.release / "worker-deployment.json")
+        self.assertEqual(
+            {name: recorded[name] for name in ("worker", "version_id", "rollback_version")},
+            {
+                "worker": "maimai-party-site",
+                "version_id": self.VERSION,
+                "rollback_version": self.EARLIER,
+            },
+        )
+        self.assertIs(recorded["serves_production"], False)
+        self.assertEqual(
+            recorded["rollback_evidence"],
+            "the deploy's output: it replaced the specification's base_version",
+        )
+        self.assertEqual(
+            set(recorded["receipt"]["bound"]),
+            {
+                "driver.json",
+                "preparation_sha256",
+                "inventory_sha256",
+                "worker_config_sha256",
+                "node_sha256",
+                "wrangler_sha256",
+                "preview-upload.json",
+                "worker-version.json",
+                "production-gate.json",
+                "deployment.json",
+            },
+        )
+        self.assertEqual(
+            recorded["receipt"]["bound"]["deployment.json"],
+            driver.digest(self.release / "deployment.json"),
+        )
+        with self.assertRaisesRegex(ValueError, "Worker deploy already recorded"):
+            self.quiet("worker-deploy")
+        with self.assertRaises(FileExistsError):
+            self.record_deploy()
+        self.assertEqual(self.next_gate(), "retain")
+        with patch.object(sys, "stdout", io.StringIO()):
+            driver.retain(self.release, self.root / "archive.zip", self.root)
+        retained = tool.read(self.release / "retention.json")
+        self.assertEqual(
+            retained["worker_deployment_sha256"],
+            driver.digest(self.release / "worker-deployment.json"),
+        )
+        self.assertIn("update production record", self.next_gate())
+        self.refused_while(
+            "retention.json",
+            lambda value: value.update(worker_deployment_sha256="0" * 64),
+            "Retained deployment receipt changed",
+        )
+
+    def test_a_stage_is_recorded_only_with_the_receipt_of_its_own_completed_command(self):
+        self.prepare_with_worker()
+        with self.assertRaisesRegex(ValueError, "different Pages deployment"):
+            self.preview(receipt=self.receipt("preview", observed={"pages_deployment": "f" * 8}))
+        self.preview()
+        for change in (
+            lambda value: value.update(reported_by=" "),
+            lambda value: value.update(deployment_id="not-a-deployment"),
+            lambda value: value.update(note="added"),
+        ):
+            self.refused_while("preview-upload.json", change, "preview upload record changed")
+        state = tool.read(self.release / "driver.json")
+        bound = driver.receipt_binding(self.release, state, "worker-version")
+        argv = self.expected_argv("worker-version")
+        wrong_receipts = (
+            ({"schema": "something-else"}, "Not a command receipt"),
+            ({"outcome": "started"}, "not recorded as completed"),
+            ({"outcome": "interrupted"}, "not recorded as completed"),
+            ({"release": str(self.base)}, "different command, stage or state"),
+            ({"stage": "preview"}, "different command, stage or state"),
+            ({"argv": [*argv, "--extra"]}, "different command, stage or state"),
+            (
+                {"bound": {**bound, "preview-upload.json": "0" * 64}},
+                "different command, stage or state",
+            ),
+            ({"bound": {**bound, "inventory_sha256": "0" * 64}}, "different command, stage"),
+            ({"account_id": "f" * 32}, "different account"),
+            ({"exit_code": 1}, "did not succeed"),
+            ({"exit_code": False}, "did not succeed"),
+            ({"exit_code": None}, "did not succeed"),
+            ({"seconds": None}, "elapsed time"),
+            ({"seconds": True}, "elapsed time"),
+            ({"seconds": -1}, "elapsed time"),
+            ({"seconds": float("inf")}, "elapsed time"),
+            ({"finished_at": self.at("01:05")}, "out of order"),
+            ({"started_at": "2026-11-23T01:10:00"}, "timezone"),
+            ({"started_at": self.at("00:59")}, "before the gate it follows"),
+            ({"observed": {"worker_version": self.EARLIER}}, "does not name this version"),
+            ({"observed": {"worker_version": None}}, "does not name this version"),
+            ({"observed": None}, "lacks what the command reported"),
+        )
+        for wrong, message in wrong_receipts:
+            with self.subTest(wrong=wrong), self.assertRaisesRegex(ValueError, message):
+                self.record_version(wrong)
+        wrong_records = (
+            ({"receipt": None}, "records every command with its receipt"),
+            ({"ran_at": self.at("01:20")}, "out of order"),
+            ({"version_id": "3333"}, "full Worker version UUID"),
+            ({"version_id": self.EARLIER}, "version this upload created"),
+            ({"deployment_id": self.pre_id}, "by its version"),
+            ({"checks_path": self.checks("plain-checks.json")}, "checks.comparison"),
+        )
+        for changes, message in wrong_records:
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, message):
+                self.record_version(**changes)
+        self.assertFalse((self.release / "worker-version.json").exists())
+        self.record_version()
+        # Until the approval seals it, the version record is checked in full on every read.
+        self.refused_while(
+            "worker-version.json",
+            lambda value: value["receipt"].update(exit_code=1),
+            "did not succeed",
+            lambda: self.approve_again(worker_version=self.VERSION),
+        )
+        self.refused_while(
+            "worker-version.json",
+            lambda value: value["receipt"].update(observed={"worker_version": self.EARLIER}),
+            "does not name this version",
+        )
+        self.approve_again(worker_version=self.VERSION)
+        with self.assertRaisesRegex(ValueError, "before the gate it follows"):
+            self.production(receipt=self.receipt("production", started_at=self.at("01:50")))
+        self.production()
+        # Until the Worker deploy seals it, so is the Pages production record.
+        for change, message in (
+            (lambda value: value["upload"]["receipt"].update(exit_code=1), "did not succeed"),
+            (lambda value: value["approval"].update(evidence="other"), "binding changed"),
+            (lambda value: value["checks_after_deployment"].update(passed=False), "did not pass"),
+            (lambda value: value["site"].update(rollback_deployment="none"), "binding changed"),
+            (lambda value: value["site"].update(files=0), "binding changed"),
+            (lambda value: value["source"].update(main_commit="c" * 40), "binding changed"),
+            (
+                lambda value: value["site_worker"].update(approved_version=self.EARLIER),
+                "binding changed",
+            ),
+            (lambda value: value.update(released_by="someone else"), "binding changed"),
+            (lambda value: value["upload"].update(reported_by=" "), "upload record changed"),
+            (lambda value: value["upload"].update(note="added"), "upload record changed"),
+        ):
+            self.refused_while(
+                "deployment.json", change, message, lambda: self.quiet("worker-deploy")
+            )
+        other = "55555555-5555-4555-8555-555555555555"
+        deployed = self.observed("worker-deploy")
+        wrong_deploys = (
+            ({"started_at": self.at("02:59")}, "before the gate it follows"),
+            ({"outcome": "interrupted"}, "not recorded as completed"),
+            ({"exit_code": 2}, "did not succeed"),
+            ({"stage": "worker-version"}, "different command, stage or state"),
+            (
+                {"observed": {**deployed, "deployed": {"worker": "other", "version": other}}},
+                "does not report this version deployed",
+            ),
+            ({"observed": {**deployed, "deployed": None}}, "does not report this version"),
+            (
+                {"observed": {**deployed, "replaced": [{"version": other, "percent": 100}]}},
+                "checks.unexpected_base",
+            ),
+            (
+                {"observed": {**deployed, "replaced": [{"version": self.VERSION, "percent": 100}]}},
+                "checks.repeated_deploy",
+            ),
+            (
+                {
+                    "observed": {
+                        **deployed,
+                        "replaced": [
+                            {"version": self.EARLIER, "percent": 50},
+                            {"version": other, "percent": 50},
+                        ],
+                    }
+                },
+                "does not show one earlier version at 100%",
+            ),
+            ({"observed": {**deployed, "replaced": []}}, "does not show one earlier version"),
+        )
+        for wrong, message in wrong_deploys:
+            with self.subTest(wrong=wrong), self.assertRaisesRegex(ValueError, message):
+                self.record_deploy(wrong)
+        for changes, message in (
+            ({"version_id": self.EARLIER}, "version that was approved"),
+            ({"ran_at": self.at("03:05")}, "out of order"),
+            ({"checks_path": self.checks("no-status.json")}, "checks.deployment_status"),
+        ):
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, message):
+                self.record_deploy(**changes)
+        self.assertFalse((self.release / "worker-deployment.json").exists())
+        # A deploy that finds the version already in place (a repeat after a run that was cut
+        # short) does not show what the first attempt replaced. The operator has to say what
+        # the deployment history shows, and the record says that is where it comes from.
+        again = {**deployed, "replaced": [{"version": self.VERSION, "percent": 100}]}
+        told = {
+            "deployment_status": "this version at 100%",
+            "repeated_deploy": "the history shows the first attempt replaced the base version",
+        }
+        with self.assertRaisesRegex(ValueError, "first_attempt_replaced"):
+            self.record_deploy({"observed": again}, checks_path=self.checks("t1.json", checks=told))
+        for first in ("the base", self.VERSION):
+            with self.subTest(first=first), self.assertRaisesRegex(ValueError, "first_attempt"):
+                checks = self.checks("t2.json", checks=told, first_attempt_replaced=first)
+                self.record_deploy({"observed": again}, checks_path=checks)
+        with self.assertRaisesRegex(ValueError, "checks.repeated_deploy"):
+            bare = {**told, "repeated_deploy": True}
+            checks = self.checks("t2.json", checks=bare, first_attempt_replaced=self.EARLIER)
+            self.record_deploy({"observed": again}, checks_path=checks)
+        # If the history shows the first attempt replaced some other version, that needs its
+        # explanation too; the record never falls back to the specification by itself.
+        with self.assertRaisesRegex(ValueError, "checks.unexpected_base"):
+            checks = self.checks("t3.json", checks=told, first_attempt_replaced=other)
+            self.record_deploy({"observed": again}, checks_path=checks)
+        checks = self.checks("t4.json", checks=told, first_attempt_replaced=self.EARLIER)
+        self.record_deploy({"observed": again}, checks_path=checks)
+        recorded = tool.read(self.release / "worker-deployment.json")
+        self.assertEqual(recorded["rollback_version"], self.EARLIER)
+        self.assertEqual(
+            recorded["rollback_evidence"],
+            "the operator's reading of the deployment history (checks.repeated_deploy), because "
+            "this deploy found the version already in place: it replaced the specification's "
+            "base_version",
+        )
+        # A Pages stage is still recorded by its deployment, never by a version.
+        with self.assertRaisesRegex(ValueError, "by its deployment"):
+            self.preview(version_id=self.VERSION)
+
+    def test_a_recorded_worker_deploy_is_checked_in_full_every_time_it_is_read(self):
+        self.prepare_with_worker()
+        self.through("worker-deploy")
+        self.assertEqual(self.next_gate(), "retain")
+        changes = (
+            (lambda value: value.pop("receipt"), "Not a command receipt"),
+            (lambda value: value["receipt"].update(outcome="interrupted"), "not recorded as"),
+            (lambda value: value["receipt"].update(exit_code=1), "did not succeed"),
+            (lambda value: value["receipt"].update(account_id="f" * 32), "different account"),
+            (
+                lambda value: value["receipt"]["observed"].update(replaced=[]),
+                "does not show one earlier version at 100%",
+            ),
+            (lambda value: value.update(rollback_version=self.VERSION), "binding changed"),
+            (lambda value: value.update(worker="another-worker"), "binding changed"),
+            (lambda value: value.update(serves_production=True), "binding changed"),
+            (lambda value: value["approval"].update(evidence="other"), "binding changed"),
+            (lambda value: value.update(pages_deployment_sha256="0" * 64), "binding changed"),
+            (lambda value: value.update(released_by=" "), "Name who ran the deploy"),
+            (lambda value: value.update(released_at=self.at("03:05")), "out of order"),
+            (lambda value: value["checks"].update(passed=False), "did not pass"),
+        )
+        for change, message in changes:
+            self.refused_while("worker-deployment.json", change, message)
+            self.refused_while(
+                "worker-deployment.json",
+                change,
+                message,
+                lambda: driver.retain(self.release, self.root / "archive.zip", self.root),
+            )
+        # An earlier record changed after the fact no longer matches what later ones bound.
+        for name in ("preview-upload.json", "worker-version.json", "deployment.json"):
+            with self.subTest(name=name):
+                self.refused_while(name, lambda value: value.update(note="edited"), ".")
+        self.assertEqual(self.next_gate(), "retain")
+        self.assertFalse((self.root / "archive.zip").exists())
+
+    def test_a_deploy_that_replaced_another_version_is_recorded_as_what_it_replaced(self):
+        self.prepare_with_worker()
+        self.through("production")
+        other = "55555555-5555-4555-8555-555555555555"
+        found = {**self.observed("worker-deploy"), "replaced": [{"version": other, "percent": 100}]}
+        # The deploy has happened. Repeating it would only hide what it replaced.
+        with self.assertRaisesRegex(ValueError, "Do not repeat the deploy"):
+            self.record_deploy({"observed": found})
+        explained = {
+            "deployment_status": "this version at 100%",
+            "unexpected_base": "a rehearsal left that version deployed; Adam kept the release",
+        }
+        # A bare "true" explains nothing.
+        with self.assertRaisesRegex(ValueError, "checks.unexpected_base"):
+            unexplained = self.checks("true.json", checks={**explained, "unexpected_base": True})
+            self.record_deploy({"observed": found}, checks_path=unexplained)
+        checks = self.checks("explained.json", checks=explained)
+        self.record_deploy({"observed": found}, checks_path=checks)
+        recorded = tool.read(self.release / "worker-deployment.json")
+        self.assertEqual(
+            (recorded["version_id"], recorded["rollback_version"]), (self.VERSION, other)
+        )
+        self.assertIn("checks.unexpected_base", recorded["rollback_evidence"])
+        self.assertEqual(self.next_gate(), "retain")
+        self.refused_while(
+            "worker-deployment.json",
+            lambda value: value["checks"]["checks"].pop("unexpected_base"),
+            "checks.unexpected_base",
+        )
+        self.refused_while(
+            "worker-deployment.json",
+            lambda value: value.update(rollback_version=self.EARLIER),
+            "binding changed",
+        )
+
+    def test_the_specification_and_recorded_times_cannot_shift_under_a_release(self):
+        self.prepare_with_worker()
+        # A recorded time cannot be corrected, and the next command may only run after it,
+        # so a time ahead of the clock is refused when it is given.
+        with self.assertRaisesRegex(ValueError, "time given for this stage is later than now"):
+            self.preview(ran_at="2026-11-23T13:00:00Z")
+        self.through("worker-version")
+        with self.assertRaisesRegex(ValueError, "approval time is later than now"):
+            self.approve_again(worker_version=self.VERSION, approved_at="2026-11-23T13:00:00Z")
+        self.assertFalse((self.release / "production-gate.json").exists())
+        self.approve_again(worker_version=self.VERSION)
+        self.production()
+        # What the section says is bound into every receipt and into the approval's gate:
+        # which host answers the production hostname cannot be changed after the fact.
+        for change in (
+            lambda value: value["spec"]["worker"].update(serves_production=True),
+            lambda value: value["spec"]["worker"].update(base_version=self.VERSION),
+            lambda value: value["spec"]["worker"].update(account_id="f" * 32),
+        ):
+            for action in (None, lambda: self.quiet("worker-deploy")):
+                self.refused_while("driver.json", change, "different command, stage or", action)
+            self.refused_while(
+                "driver.json",
+                change,
+                "different command, stage or",
+                lambda: runner.run(self.release, "worker-deploy", self.root / "no.json"),
+            )
+        self.assertFalse((self.root / "no.json").exists())
+        self.record_deploy()
+        self.assertEqual(self.next_gate(), "retain")
+
+    def test_whichever_host_answers_the_production_hostname_shows_the_live_manifest(self):
+        # Before the cutover Pages answers it: Pages production needs the live manifest, and
+        # the deployed Worker, which has no hostname, is confirmed from its deployment status.
+        self.prepare_with_worker()
+        self.through("approval")
+        without_live = self.checks("without-live.json", live_manifest_sha256=None)
+        with self.assertRaisesRegex(ValueError, "Live manifest check mismatch"):
+            self.production(checks_path=without_live)
+        self.production()
+        status_only = self.worker_checks("worker-deploy", live_manifest_sha256=None)
+        self.record_deploy(checks_path=status_only)
+        self.assertEqual(self.next_gate(), "retain")
+
+    def test_after_the_cutover_the_worker_must_show_the_live_manifest_and_pages_need_not(self):
+        # A catalog release, whose manifest differs from the one both hosts show beforehand.
+        self.new_default = "newer"
+        self.prepare_with_worker("catalog", serves_production=True)
+        self.assertNotEqual(
+            driver.digest(self.release / "public/manifest.json"),
+            driver.digest(self.base / "public/manifest.json"),
+        )
+        self.through("approval")
+        # Pages no longer answers the production hostname; it is checked at its own address.
+        self.production(checks_path=self.checks("pages-address.json", live_manifest_sha256=None))
+        status_only = {"browser": "checked", "deployment_status": "this version at 100%"}
+        compared = {**status_only, "comparison": "production sample passed"}
+        with self.assertRaisesRegex(ValueError, "Live manifest check mismatch"):
+            self.record_deploy(
+                checks_path=self.checks("d1.json", checks=compared, live_manifest_sha256=None)
+            )
+        with self.assertRaisesRegex(ValueError, "checks.comparison"):
+            self.record_deploy(checks_path=self.checks("d2.json", checks=status_only))
+        with self.assertRaisesRegex(ValueError, "checks.deployment_status"):
+            self.record_deploy(checks_path=self.checks("d3.json", checks={"comparison": "passed"}))
+        self.record_deploy(checks_path=self.checks("d4.json", checks=compared))
+        recorded = tool.read(self.release / "worker-deployment.json")
+        self.assertIs(recorded["serves_production"], True)
+        deployment = tool.read(self.release / "deployment.json")
+        self.assertIs(deployment["site_worker"]["serves_production"], True)
+        self.assertEqual(
+            (deployment["catalog"]["version"], deployment["site"]["catalog_default"]),
+            ("newer", "newer"),
+        )
+        self.assertEqual(self.next_gate(), "retain")
+
+    # --- The recorder, run for real against a stand-in for Wrangler ---------------------
+
+    def use_stand_in(self, **answers):
+        """Make the release's Node and Wrangler this Python and a script that prints what
+        Wrangler 4.135.0 printed, so the recorder runs a real process and nothing leaves."""
+        script = self.root / "stand_in_wrangler.py"
+        script.write_text(STAND_IN_WRANGLER, "utf-8")
+        self.clock.stop()  # A real process is timed by the real clock.
+        self.spec.update(
+            node=str(Path(os.path.realpath(sys.executable)).resolve()),
+            wrangler=str(script),
+            wrangler_sha256=driver.digest(script),
+        )
+        self.answer(**answers)
+
+    def answer(self, **changes):
+        banner = ["", " ⛅️ wrangler 4.135.0 (update available 4.169.1)", "─" * 47]
+        complete = "✨ Deployment complete! Take a peek over at https://"
+        answers = {
+            "preview": [
+                *banner,
+                "✨ Success! Uploaded 2 files (1.37 sec)",
+                "\U0001f30e Deploying...",
+                complete + self.pre_id[:8] + ".maimai-party.pages.dev",
+                "✨ Deployment alias URL: https://review-test.maimai-party.pages.dev",
+            ],
+            "production": [
+                *banner,
+                "\U0001f30e Deploying...",
+                complete + self.prod_id[:8] + ".maimai-party.pages.dev",
+            ],
+            # Two invented lines follow the real ones, to show that such text is masked.
+            "worker-version": [
+                *upload_transcript(self.VERSION),
+                "Signed in as someone@example.com",
+                "token: abc123",
+            ],
+            "worker-deploy": deploy_transcript(self.EARLIER, self.VERSION),
+        }
+        document = {name: {"code": 0, "lines": lines} for name, lines in answers.items()}
+        document.update(changes)
+        (self.root / "answers.json").write_text(json.dumps(document), "utf-8")
+
+    def calls(self):
+        path = self.root / "calls.jsonl"
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text("utf-8").splitlines()]
+
+    def run_stage(self, stage, name=None):
+        receipt = self.root / (name or stage + "-ran.json")
+        with patch.object(sys, "stdout", io.StringIO()) as output:
+            code = runner.main(
+                ["--release", str(self.release), "--stage", stage, "--receipt", str(receipt)]
+            )
+        return code, receipt, output.getvalue()
+
+    def cli(self, *arguments):
+        with patch.object(sys, "argv", ["release_driver", *map(str, arguments)]):
+            with patch.object(sys, "stdout", io.StringIO()) as output:
+                driver.main()
+        return output.getvalue()
+
+    def cli_record(self, stage, flag, identifier, receipt, checks):
+        self.cli(
+            "record",
+            "--release",
+            self.release,
+            "--stage",
+            stage,
+            flag,
+            identifier,
+            "--checks",
+            checks,
+            "--ran-at",
+            runner.now(),
+            "--released-by",
+            "owner",
+            "--receipt",
+            receipt,
+        )
+
+    def test_the_recorder_runs_each_stage_and_the_driver_accepts_its_receipts(self):
+        self.use_stand_in()
+        self.prepare_with_worker("catalog")
+        with self.assertRaisesRegex(ValueError, "folder does not exist"):
+            runner.run(self.release, "preview", self.root / "missing/receipt.json", echo=False)
+        # A receipt inside the release would be published, archived or read as configuration.
+        for inside in (self.release / "public/receipt.json", self.release / "wrangler.jsonc"):
+            with (
+                self.subTest(inside=inside),
+                self.assertRaisesRegex(ValueError, "outside the release folder"),
+            ):
+                runner.run(self.release, "preview", inside, echo=False)
+            self.assertFalse(inside.exists())
+        # So would one above the release that is named like the uploader's configuration.
+        for name in ("wrangler.json", "wrangler.jsonc", "Wrangler.toml"):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "configuration"):
+                runner.run(self.release, "preview", self.root / name, echo=False)
+            self.assertFalse((self.root / name).exists())
+        (self.root / "held.json.partial").write_text("", "utf-8")
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            self.run_stage("preview", "held.json")
+        (self.root / "held.json.partial").unlink()
+        with self.assertRaisesRegex(ValueError, "Record Adam's approval|preview-upload"):
+            self.run_stage("production", "too-early.json")
+        self.assertEqual(self.calls(), [])
+        settings = {"WRANGLER_LOG": "debug", "COLUMNS": "40", "CLOUDFLARE_ACCOUNT_ID": ""}
+        with patch.dict(os.environ, settings):
+            code, receipt, shown = self.run_stage("preview")
+        self.assertEqual(code, 0)
+        value = tool.read(receipt)
+        self.assertEqual(
+            {name: value[name] for name in ("schema", "outcome", "release", "stage", "argv")},
+            {
+                "schema": "maimai-release-command-receipt-1",
+                "outcome": "completed",
+                "release": str(self.release),
+                "stage": "preview",
+                "argv": self.expected_argv("preview"),
+            },
+        )
+        self.assertEqual(
+            (value["account_id"], value["exit_code"], value["observed"], value["output_lines"]),
+            (self.ACCOUNT, 0, {"pages_deployment": self.pre_id[:8]}, 7),
+        )
+        self.assertFalse(receipt.with_name(receipt.name + ".partial").exists())
+        self.assertIn("Deployment complete!", shown)
+        # The command ran in the release folder, on the release's account, quietly.
+        self.assertEqual(
+            self.calls()[0],
+            {
+                "kind": "preview",
+                "args": self.expected_argv("preview")[2:],
+                "cwd": str(self.release),
+                "env": {
+                    "CLOUDFLARE_ACCOUNT_ID": self.ACCOUNT,
+                    "CI": "true",
+                    "WRANGLER_SEND_METRICS": "false",
+                    "WRANGLER_LOG": None,
+                    "COLUMNS": None,
+                },
+            },
+        )
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            self.run_stage("preview")
+        checks = self.checks("preview-checks.json")
+        self.cli_record("preview", "--deployment-id", self.pre_id, receipt, checks)
+        with self.assertRaisesRegex(ValueError, "already recorded"):
+            self.run_stage("preview", "again.json")
+        printed = self.cli("upload-command", "--release", self.release, "--stage", "worker-version")
+        self.assertIn("'versions' 'upload'", printed)
+        # A command may only run after the gate before it. Checked before it runs: a receipt
+        # that starts earlier than that gate's recorded time could never be recorded.
+        with patch.object(driver, "clock", return_value=datetime(2020, 1, 1, tzinfo=UTC)):
+            with self.assertRaisesRegex(ValueError, "dated later than now"):
+                self.run_stage("worker-version", "early.json")
+        code, receipt, shown = self.run_stage("worker-version")
+        value = tool.read(receipt)
+        self.assertEqual((code, value["observed"]), (0, {"worker_version": self.VERSION}))
+        self.assertEqual(value["argv"], self.expected_argv("worker-version", "catalog"))
+        # What the tool printed is shown with addresses and credentials masked, and not kept.
+        self.assertIn("Worker Version ID: " + self.VERSION, shown)
+        self.assertIn("Signed in as <email>", shown)
+        self.assertIn("token: <hidden>", shown)
+        kept = receipt.read_text("utf-8")
+        for text in ("someone@example.com", "abc123"):
+            self.assertNotIn(text, shown + kept)
+        for text in ("Version Preview URL", "workers.dev", "<email>", "Signed in"):
+            self.assertNotIn(text, kept)
+        checks = self.worker_checks("worker-version")
+        self.cli_record("worker-version", "--version-id", self.VERSION, receipt, checks)
+        with self.assertRaisesRegex(ValueError, "Record Adam's approval"):
+            self.run_stage("production", "unapproved.json")
+        self.approve_again(worker_version=self.VERSION, approved_at=runner.now())
+        with self.assertRaisesRegex(ValueError, "Publish and record Pages first"):
+            self.run_stage("worker-deploy", "before-pages.json")
+        code, receipt, _ = self.run_stage("production")
+        self.assertEqual(
+            (code, tool.read(receipt)["observed"]), (0, {"pages_deployment": self.prod_id[:8]})
+        )
+        checks = self.checks("production-checks.json")
+        self.cli_record("production", "--deployment-id", self.prod_id, receipt, checks)
+        code, receipt, _ = self.run_stage("worker-deploy")
+        value = tool.read(receipt)
+        self.assertEqual(code, 0)
+        self.assertEqual(value["argv"], self.expected_argv("worker-deploy", "catalog"))
+        self.assertEqual(value["observed"], self.observed("worker-deploy"))
+        checks = self.worker_checks("worker-deploy")
+        self.cli_record("worker-deploy", "--version-id", self.VERSION, receipt, checks)
+        with self.assertRaisesRegex(ValueError, "already recorded"):
+            self.run_stage("worker-deploy", "twice.json")
+        # Four commands ran, in order; every refused attempt ran nothing and left no receipt.
+        self.assertEqual(
+            [call["kind"] for call in self.calls()],
+            ["preview", "worker-version", "production", "worker-deploy"],
+        )
+        for name in ("too-early", "held", "again", "early", "unapproved", "before-pages", "twice"):
+            self.assertFalse((self.root / (name + ".json")).exists())
+        self.assertEqual(self.next_gate(), "retain")
+        # Whatever the uploader left in its cache, the archiver skips it, so it cannot block.
+        (self.release / ".wrangler/tmp").mkdir()
+        (self.release / ".wrangler/tmp/bundle%1.js").write_text("", "utf-8")
+        archive = self.root / "a.zip"
+        self.cli("retain", "--release", self.release, "--target", archive, "--root", self.root)
+        self.assertIn("update production record", self.next_gate())
+        import zipfile
+
+        with zipfile.ZipFile(archive) as retained:
+            names = retained.namelist()
+        for name in ("worker.jsonc", "worker-version.json", "worker-deployment.json"):
+            self.assertIn("release/" + name, names)
+        self.assertIn("run/ready.json", names)
+        # The cache the uploader left in the release folder is not part of the release.
+        self.assertTrue((self.release / ".wrangler/cache/pages.json").is_file())
+        self.assertFalse([name for name in names if ".wrangler" in name])
+
+    def test_a_run_that_fails_or_is_cut_short_leaves_a_receipt_that_cannot_be_recorded(self):
+        refused = {"code": 1, "lines": ["✘ [ERROR] A request to the Cloudflare API failed."]}
+        self.use_stand_in(preview=refused)
+        self.prepare_with_worker()
+        code, receipt, _ = self.run_stage("preview", "failed.json")
+        value = tool.read(receipt)
+        self.assertEqual((code, value["outcome"], value["exit_code"]), (1, "completed", 1))
+        self.assertEqual(value["observed"], {"pages_deployment": None})
+        with self.assertRaisesRegex(ValueError, "did not succeed"):
+            self.preview(receipt=receipt, ran_at=runner.now())
+        # A command that succeeds without the line the stage is recorded with says so at once.
+        self.answer(preview={"code": 0, "lines": ["Uploaded, in words this recorder cannot read"]})
+        with patch.object(sys, "stderr", io.StringIO()) as errors:
+            code, receipt, _ = self.run_stage("preview", "unread.json")
+        self.assertEqual((code, tool.read(receipt)["observed"]), (0, {"pages_deployment": None}))
+        self.assertIn("this receipt will be refused", errors.getvalue())
+        with self.assertRaisesRegex(ValueError, "different Pages deployment"):
+            self.preview(receipt=receipt, ran_at=runner.now())
+        # A command that cannot start, and one stopped part-way, both leave their receipt.
+        with patch.object(runner.subprocess, "Popen", side_effect=FileNotFoundError("node")):
+            with patch.object(sys, "stderr", io.StringIO()) as errors:
+                code, receipt, _ = self.run_stage("preview", "absent.json")
+        value = tool.read(receipt)
+        self.assertEqual((code, value["outcome"], value["exit_code"]), (127, "not-started", None))
+        self.assertIn("could not be started", errors.getvalue())
+        with self.assertRaisesRegex(ValueError, "not recorded as completed"):
+            self.preview(receipt=receipt, ran_at=runner.now())
+        CutShort.events.clear()
+        with patch.object(runner.subprocess, "Popen", CutShort):
+            with patch.object(sys, "stderr", io.StringIO()) as errors:
+                code, receipt, _ = self.run_stage("preview", "stopped.json")
+        value = tool.read(receipt)
+        self.assertEqual((code, value["outcome"], value["observed"]), (130, "interrupted", {}))
+        self.assertEqual(CutShort.events, ["terminate", "wait", "close"])
+        self.assertIn("may or may not have taken effect", errors.getvalue())
+        with self.assertRaisesRegex(ValueError, "not recorded as completed"):
+            self.preview(receipt=receipt, ran_at=runner.now())
+        # A receipt only ever reserved means the recorder itself was stopped.
+        reserved = {**value, "outcome": "started"}
+        (self.root / "reserved.json").write_text(json.dumps(reserved), "utf-8")
+        with self.assertRaisesRegex(ValueError, "not recorded as completed"):
+            self.preview(receipt=self.root / "reserved.json", ran_at=runner.now())
+        self.assertEqual([call["kind"] for call in self.calls()], ["preview", "preview"])
+        # A command that ignores the request to stop is ended all the same.
+        CutShort.events.clear()
+        with patch.object(runner.subprocess, "Popen", Stubborn):
+            with patch.object(sys, "stderr", io.StringIO()):
+                code, receipt, _ = self.run_stage("preview", "stubborn.json")
+        self.assertEqual((code, tool.read(receipt)["outcome"]), (130, "interrupted"))
+        self.assertEqual(CutShort.events, ["terminate", "wait", "kill", "wait", "close"])
+        # Any other failure while reading the output is recorded the same way, then raised.
+        with patch.object(runner.subprocess, "Popen", Broken):
+            with patch.object(sys, "stderr", io.StringIO()):
+                with self.assertRaisesRegex(RuntimeError, "the pipe broke"):
+                    self.run_stage("preview", "broken.json")
+        self.assertEqual(tool.read(self.root / "broken.json")["outcome"], "interrupted")
+        # When the output can no longer be shown, the command still runs to its end.
+        with patch.object(sys, "stdout", Closed()), patch.object(sys, "stderr", io.StringIO()):
+            arguments = ["--release", str(self.release), "--stage", "preview"]
+            code = runner.main([*arguments, "--receipt", str(self.root / "unseen.json")])
+        self.assertEqual((code, tool.read(self.root / "unseen.json")["outcome"]), (0, "completed"))
+        # When the receipt cannot be completed, the recorder says how the command ended.
+        with patch.object(runner.os, "replace", side_effect=OSError("locked")):
+            with patch.object(sys, "stderr", io.StringIO()) as errors:
+                with self.assertRaisesRegex(OSError, "locked"):
+                    self.run_stage("preview", "unfinished.json")
+        self.assertIn('still says "started"', errors.getvalue())
+        self.assertIn("completed with exit status 0", errors.getvalue())
+        self.assertEqual(tool.read(self.root / "unfinished.json")["outcome"], "started")
+        (self.root / "unfinished.json.partial").unlink()
+        self.assertEqual(len(self.calls()), 4)
+        # Nothing runs on another account, beside a stray configuration, or with code.
+        with patch.dict(os.environ, {"CLOUDFLARE_ACCOUNT_ID": "f" * 32}):
+            with self.assertRaisesRegex(ValueError, "different account"):
+                self.run_stage("preview", "other-account.json")
+        for stray in (self.release / "wrangler.toml", self.root / "wrangler.jsonc"):
+            stray.write_text("", "utf-8")
+            with self.subTest(stray=stray), self.assertRaisesRegex(ValueError, "pick up"):
+                self.run_stage("preview", "stray.json")
+            stray.unlink()
+        (self.release / "functions").mkdir()
+        with self.assertRaisesRegex(ValueError, "published as code"):
+            self.run_stage("preview", "functions.json")
+        (self.release / "functions").rmdir()
+        (self.root / "stand_in_wrangler.py").write_text("raise SystemExit(0)\n", "utf-8")
+        with self.assertRaisesRegex(ValueError, "Reviewed Wrangler changed"):
+            self.run_stage("preview", "changed-tool.json")
+        (self.root / "stand_in_wrangler.py").write_text(STAND_IN_WRANGLER, "utf-8")
+        (self.release / "public/index.html").write_bytes(b"changed after preparation")
+        with self.assertRaisesRegex(ValueError, "Artifact bytes changed"):
+            self.run_stage("preview", "changed-release.json")
+        self.assertEqual([call["kind"] for call in self.calls()], ["preview"] * 4)
+        for name in ("other-account", "stray", "functions", "changed-tool", "changed-release"):
+            self.assertFalse((self.root / (name + ".json")).exists())
+
+    def test_a_command_that_follows_its_gate_within_the_same_second_is_in_order(self):
+        self.use_stand_in()
+        self.prepare_with_worker()
+        noon = datetime(2026, 11, 23, 12, tzinfo=UTC)
+
+        def at(microsecond):
+            return patch.object(driver, "clock", return_value=noon.replace(microsecond=microsecond))
+
+        with at(10_000):
+            _, receipt, _ = self.run_stage("preview")
+        with at(100_000):
+            self.preview(receipt=receipt, ran_at="2026-11-23T12:00:00.100000Z")
+        # Half a tenth of a second before the preview was reported done: too early, and
+        # refused before anything runs.
+        with at(50_000), self.assertRaisesRegex(ValueError, "dated later than now"):
+            self.run_stage("worker-version", "before.json")
+        self.assertFalse((self.root / "before.json").exists())
+        # A tenth of a second after it, within the same second: in order, and recorded.
+        with at(200_000):
+            code, receipt, _ = self.run_stage("worker-version", "after.json")
+            self.record_version(receipt=receipt, ran_at="2026-11-23T12:00:00.200000Z")
+        recorded = tool.read(self.release / "worker-version.json")
+        self.assertEqual(
+            (code, recorded["receipt"]["started_at"], recorded["receipt"]["finished_at"]),
+            (0, "2026-11-23T12:00:00.200000Z", "2026-11-23T12:00:00.200000Z"),
+        )
+        self.assertEqual([call["kind"] for call in self.calls()], ["preview", "worker-version"])
+        self.assertEqual(self.next_gate(), "Adam's production approval")
+
+    def test_the_recorder_reads_whole_lines_of_output_and_shows_them_safely(self):
+        other = "55555555-5555-4555-8555-555555555555"
+        self.assertEqual(
+            runner.observe("worker-version", upload_transcript(self.VERSION)),
+            {"worker_version": self.VERSION},
+        )
+        # A version named anywhere else in the output is not the version uploaded.
+        elsewhere = ["Previous version: " + other, "Worker Version ID: " + self.VERSION]
+        self.assertEqual(
+            runner.observe("worker-version", elsewhere), {"worker_version": self.VERSION}
+        )
+        for lines in (
+            [],
+            ["Worker Version ID: " + self.VERSION, "Worker Version ID: " + other],
+            ["Worker Version ID: " + self.VERSION + " (draft)"],
+            ["Previous Worker Version ID: " + self.VERSION],
+        ):
+            with self.subTest(lines=lines):
+                self.assertEqual(runner.observe("worker-version", lines), {"worker_version": None})
+        self.assertEqual(
+            runner.observe("worker-deploy", deploy_transcript(self.EARLIER, self.VERSION)),
+            self.observed("worker-deploy"),
+        )
+        split = deploy_transcript(self.EARLIER, self.VERSION)
+        split.insert(10, "│ (12.5%) " + other)
+        self.assertEqual(
+            runner.observe("worker-deploy", split)["replaced"],
+            [{"version": self.EARLIER, "percent": 100}, {"version": other, "percent": 12.5}],
+        )
+        unfinished = deploy_transcript(self.EARLIER, self.VERSION)[:-1]
+        self.assertIsNone(runner.observe("worker-deploy", unfinished)["deployed"])
+        complete = "✨ Deployment complete! Take a peek over at https://"
+        for lines, found in (
+            ([complete + "5ee7654d.maimai-party.pages.dev"], "5ee7654d"),
+            ([complete + "5ee7654d.another-project.pages.dev"], None),
+            ([complete + "5ee7654d.maimai-party.pages.dev.example"], None),
+            (["✨ Deployment alias URL: https://5ee7654d.maimai-party.pages.dev"], None),
+        ):
+            with self.subTest(lines=lines):
+                self.assertEqual(runner.observe("production", lines), {"pages_deployment": found})
+        for line, shown in (
+            ("⛅️ wrangler@4.135.0 (update available)", None),
+            ("Author:      someone@example.com", "Author:      <email>"),
+            ("user@sub.my-domain.example", "<email>"),
+            ("Authorization: Bearer abc.def-123", "Authorization: <hidden>"),
+            ("using bearer abc.def-123 now", "using bearer <hidden> now"),
+            ("CLOUDFLARE_API_TOKEN=abc123 and more", "CLOUDFLARE_API_TOKEN=<hidden>"),
+            ("X-Auth-Key: abc123", "X-Auth-Key: <hidden>"),
+            ("Token Permissions for this run", None),
+            ('{"CLOUDFLARE_API_TOKEN": "fictional"}', '{"CLOUDFLARE_API_TOKEN": <hidden>'),
+            ("Set-Cookie: session=fictional; Path=/", "Set-Cookie: <hidden>"),
+            (
+                "PUT https://example.com/a?X-Amz-Signature=abc&part=1",
+                "PUT https://example.com/a?X-Amz-Signature=<hidden>",
+            ),
+            ("Worker Version ID: " + self.VERSION, None),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(runner.scrub(line), line if shown is None else shown)
+        narrow = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", newline="\n")
+        runner.show("⛅ ✨ Success! café", narrow)
+        narrow.seek(0)
+        self.assertEqual(narrow.read(), "? ? Success! café\n")
 
     def test_redirect_opt_in_is_a_boolean_for_interface_releases_only(self):
         accepted = driver.validate_spec({**self.spec, "allow_redirects_change": True})
@@ -485,11 +1739,13 @@ class DriverGates(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "PYTHONPATH"):
                 driver.validate_spec(tool.read(self.root / "spec.json"))
 
-    def make_release(self, root, html):
+    new_default = "fictional"
+
+    def make_release(self, root, html, default="fictional"):
         (root / "public").mkdir(parents=True)
         (root / "planner-input").mkdir()
         (root / "public/index.html").write_bytes(html)
-        tool.save(root / "public/manifest.json", {"default": "fictional"})
+        tool.save(root / "public/manifest.json", {"default": default})
         rows = tool.inventory(root / "public")
         raw = tool.encoded(rows)
         (root / "inventory.json.gz").write_bytes(gzip.compress(raw, mtime=0))
@@ -508,13 +1764,18 @@ class DriverGates(unittest.TestCase):
                 tool.save(run / name, {})
             (run / "public").mkdir()
             (run / "public/omit.txt").write_text("not another public copy")
+            # An uploader cache in the run, with a name no published file may have.
+            (run / ".wrangler/tmp").mkdir(parents=True)
+            (run / ".wrangler/tmp/bundle%1.js").write_text("left by the uploader")
             spec.update(run=str(run), export_artwork_source=str(self.base / "public"))
         tool.save(self.root / "spec.json", spec)
         selected = tool if kind == "interface" else driver.data
         with patch.object(
             selected,
             "prepare",
-            side_effect=lambda args: self.make_release(Path(args.release), b"new"),
+            side_effect=lambda args: self.make_release(
+                Path(args.release), b"new", self.new_default
+            ),
         ) as prepare:
             with patch.object(sys, "stdout", io.StringIO()):
                 driver.prepare(self.root / "spec.json")
@@ -524,27 +1785,30 @@ class DriverGates(unittest.TestCase):
     def checks(self, name, **extra):
         path = self.root / name
         sha = driver.digest(self.release / "public/manifest.json")
-        tool.save(
-            path,
-            {
-                "passed": True,
-                "checks": {"browser": "checked"},
-                "manifest_sha256": sha,
-                "live_manifest_sha256": sha,
-                **extra,
-            },
-        )
+        value = {
+            "passed": True,
+            "checks": {"browser": "checked"},
+            "manifest_sha256": sha,
+            "live_manifest_sha256": sha,
+            **extra,
+        }
+        path.write_text(json.dumps(value), "utf-8")
         return path
 
-    def preview(self):
-        driver.record(
-            self.release,
-            "preview",
-            self.pre_id,
-            self.checks("preview-checks.json"),
-            "2026-11-23T01:00:00Z",
-            "owner",
-        )
+    def record_pages_stage(self, stage, identifier, ran_at, changes):
+        values = {
+            "deployment_id": identifier,
+            "checks_path": self.checks(stage + "-checks.json"),
+            "ran_at": ran_at,
+            "released_by": "owner",
+        }
+        # A release with a worker section records every command with its receipt.
+        if "worker" in self.spec and "receipt" not in changes:
+            values["receipt"] = self.receipt(stage)
+        driver.record(self.release, stage, **{**values, **changes})
+
+    def preview(self, **changes):
+        self.record_pages_stage("preview", self.pre_id, "2026-11-23T01:00:00Z", changes)
 
     def approve(self, **extra):
         state = tool.read(self.release / "driver.json")
@@ -564,15 +1828,8 @@ class DriverGates(unittest.TestCase):
         with patch.object(sys, "stdout", io.StringIO()):
             driver.command(self.release, "production", path)
 
-    def production(self):
-        driver.record(
-            self.release,
-            "production",
-            self.prod_id,
-            self.checks("production-checks.json"),
-            "2026-11-23T03:00:00Z",
-            "owner",
-        )
+    def production(self, **changes):
+        self.record_pages_stage("production", self.prod_id, "2026-11-23T03:00:00Z", changes)
 
     def test_complete_catalog_flow_and_real_small_archive(self):
         self.prepare("catalog")
@@ -599,6 +1856,8 @@ class DriverGates(unittest.TestCase):
             self.assertIn("run/browser/data.json", archive.namelist())
             self.assertIn("run/ready.json", archive.namelist())
             self.assertNotIn("run/public/omit.txt", archive.namelist())
+            # Neither the run's public copy nor its uploader cache is archived or blocks it.
+            self.assertFalse([name for name in archive.namelist() if ".wrangler" in name])
 
     def test_no_production_before_preview_and_approval(self):
         self.prepare()
