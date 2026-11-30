@@ -286,6 +286,7 @@ def prepare(args):
     require(prior.keys() <= rows.keys(), "A previously published path would disappear")
     require(max(row["bytes"] for row in rows.values()) <= MAX_FILE, "Per-file Pages limit exceeded")
     require(len(rows) <= PAID_FILES, "Pages file limit for the paid plan exceeded")
+    tool.require_publishable(rows)
     kept = sorted(set(prior) - set(planned))
     tool.bind_source(args.expected_commit)
     require(not release.exists(), "Release folder appeared during preparation")
@@ -344,6 +345,7 @@ def prepare(args):
             "files": PAID_FILES,
             "file_bytes": MAX_FILE,
             "largest_file_bytes": max(row["bytes"] for row in rows.values()),
+            "headroom": tool.headroom(rows),
         },
         "hosting_check": hosting,
         "generated_plan_summary": public_release._plain(plan.summary),
@@ -353,27 +355,23 @@ def prepare(args):
         "remaining_gates": ["preview upload and checks", "Adam's approval before production"],
     }
     save(release / "preparation.json", receipt)
-    print(
-        json.dumps(
-            {
-                key: receipt[key]
-                for key in (
-                    "status",
-                    "catalog_version",
-                    "files",
-                    "bytes",
-                    "changed_files",
-                    "added_files",
-                    "added_by_area",
-                    "changed_by_area",
-                    "differences_from_pipeline_output",
-                    "previous_paths_kept_beyond_plan",
-                    "inventory_sha256",
-                )
-            },
-            indent=1,
+    shown = {
+        key: receipt[key]
+        for key in (
+            "status",
+            "catalog_version",
+            "files",
+            "bytes",
+            "changed_files",
+            "added_files",
+            "added_by_area",
+            "changed_by_area",
+            "differences_from_pipeline_output",
+            "previous_paths_kept_beyond_plan",
+            "inventory_sha256",
         )
-    )
+    }
+    print(json.dumps({**shown, "warnings": receipt["limits"]["headroom"]["warnings"]}, indent=1))
 
 
 def main():

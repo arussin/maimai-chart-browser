@@ -28,7 +28,10 @@ observed = datetime.fromisoformat(hosting["observed_at"].replace("Z", "+00:00"))
 now = datetime.now(UTC)
 if not 0 <= (now - observed).total_seconds() <= 3600:
     raise SystemExit("Refresh the hosting check; maximum age is one hour")
-if hosting.get("schema") != "maimai-hosting-check-1" or hosting.get("project") != "maimai-party":
+if (
+    hosting.get("schema") not in ("maimai-hosting-check-1", "maimai-hosting-check-2")
+    or hosting.get("project") != "maimai-party"
+):
     raise SystemExit("Unexpected hosting check")
 if hosting.get("zone_plan") != "Pro Website" or hosting.get("pages_wrangler_major_version") != "4":
     raise SystemExit("The plan or the Pages upload setting no longer permits a large release")

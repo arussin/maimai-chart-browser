@@ -83,7 +83,20 @@ read from the Cloudflare API no more than an hour before preparation:
 `observed_at`, `project` (`maimai-party`), `source` (`direct-upload`),
 `zone_plan`, `pages_wrangler_major_version` and `production_deployment`. The
 tools stop unless production is the release the candidate is built on and the
-live `manifest.json` matches the base release byte for byte.
+live `manifest.json` matches the base release byte for byte. A second form,
+`maimai-hosting-check-2`, has the same fields and also reads the site Worker;
+a release that is published to the Worker too needs that form (see
+"Publishing one Worker version beside Pages").
+
+Both prepare tools hold a release to the limits the two hosts share, 100,000
+files and 25 MiB for one file, and say so in the receipt and on the screen
+when a release reaches 80% of the first or 90% of the second. They also refuse
+paths that the two hosts would treat differently. A Worker publishes whatever
+is in the folder, so a release may not hold `node_modules`, or any file or
+folder beginning with a dot other than a `.well-known` folder at the top
+(Pages leaves `node_modules`, `.git` and `.DS_Store` out of an upload by
+itself). Nor may it hold `_worker.js` or `_routes.json` at the top, which
+Pages would run or obey and a Worker would publish as files.
 
 After preparation, upload `public` as a preview with the reviewed Wrangler,
 check it, and publish to production only with the owner's approval. Record the
@@ -218,22 +231,98 @@ retained exactly as before, with no receipts.
 
 - `account_id` is the account every command of the release runs on.
 - `base_version` is the Worker version deployed at 100% when the release is
-  prepared. Read it with `node WRANGLER deployments status --name
-  maimai-party-site`. When the base release recorded a Worker deploy, it must
-  be that version. The deploy's own output then shows which version it
-  replaced, and that decides the recorded rollback version (below).
+  prepared. When the base release recorded a Worker deploy, it must be that
+  version. The deploy's own output then shows which version it replaced, and
+  that decides the recorded rollback version (below).
 - `serves_production` says which host answers `maimai.party`: `false` while that
   is still Pages, `true` from the first release after the route to the Worker
   is added.
 
+**The hosting check must show the Worker where the section says it is.** For
+such a release the hosting check is the second form,
+`maimai-hosting-check-2`: the Pages fields as before, `account_id`, and a
+`worker` part read from the same account at the same time.
+
+```json
+"worker": {
+  "name": "maimai-party-site",
+  "deployed": [{"version_id": "UUID", "percentage": 100}],
+  "deployed_at": "2026-12-01T10:00:00Z",
+  "routes": []
+}
+```
+
+- `deployed` and `deployed_at`: `versions` and `created_on` of the first entry
+  of `result.deployments` from
+  `GET /accounts/ACCOUNT/workers/scripts/NAME/deployments`. The list is newest
+  first, and Wrangler's own `deployments status` reads the same entry.
+- `routes`: the pattern of every route in `GET /zones/ZONE/workers/routes`
+  whose script is this Worker.
+
+The check is held against the section at two moments.
+
+- **Before anything is built**, `prepare` refuses unless the check is no more
+  than an hour old, was read on the section's account, shows this Worker with
+  `base_version` alone at 100%, and has the route `maimai.party/*` to it exactly
+  when `serves_production` is true. What it showed is kept in `driver.json`,
+  and every later step requires the section to still agree with it.
+- **Just before each stage that changes what is published** (`production` and
+  `worker-deploy`), the account is read again, because hours may have passed:
+  someone may have deployed to the Worker, or the route may have been added.
+  The recorder takes that fresh check with `--hosting` and refuses to run
+  unless it is no more than 15 minutes old and shows the same thing of the
+  Worker. Only the Worker part is read at this point (`observed_at`,
+  `account_id`, `worker`), not the Pages fields. Before a repeated deploy it
+  may show the approved version already in place. The receipt carries what
+  the check showed.
+
+A route to the Worker that can match `maimai.party` in any form other than
+exactly `maimai.party/*` is refused: one written with a scheme or in another
+case, one with a wildcard in the hostname, or one for part of the site. The
+tools could not say which host answers what.
+
+What the check does not cover: Worker custom domains, which are not zone
+routes; and the Workers plan, which cannot be read with the access the check is
+made with. A release beyond what the account allows fails at the version
+upload, before anything is deployed.
+
 **Once, before the first such release.** The Worker has to exist already:
 `wrangler versions upload` works only for a Worker that has been deployed once.
-That first `wrangler deploy` (a placeholder, no route, no `workers.dev` address)
-is a separate account action with its own approval. It is not part of any
-release, and the driver never prints `wrangler deploy`. Afterwards `wrangler
-deploy` is never run for this Worker again, because it would reset the Worker's
-routes to whatever its file says. The version that first deploy created is the
+`scripts/site_worker.py` writes what that takes and runs nothing:
+
+```text
+python -B -m scripts.site_worker bootstrap --name maimai-party-site --compatibility-date 2026-11-27 --account-id ACCOUNT --absence ABSENCE.json --node NODE --wrangler REVIEWED_WRANGLER_ENTRY --wrangler-sha256 REVIEWED_SHA256 --output NEW_FOLDER
+```
+
+`ABSENCE.json` is a reading, no more than 15 minutes old, that the account has
+no Worker of that name:
+
+```json
+{
+  "schema": "maimai-worker-absence-1",
+  "observed_at": "2026-12-01T12:00:00Z",
+  "account_id": "ACCOUNT",
+  "worker": "maimai-party-site",
+  "found": false
+}
+```
+
+`found` is whether `GET /accounts/ACCOUNT/workers/scripts` lists a script with
+that name. If it does, there is nothing to create and the tool refuses.
+
+The tool writes a one-page placeholder, a configuration that differs from a
+release's only in the folder it names, and a record, and prints the folder to
+run in, the account to set, and the one command: `wrangler deploy --config
+NEW_FOLDER/bootstrap.jsonc`. Running that command creates the Worker with no
+route and no `workers.dev` address. It is a change to the account, made
+separately on the owner's word, and not part of any release; the driver never
+prints `wrangler deploy`. The line `Current Version ID:` in its output is the
 `base_version` of the first release.
+
+**Run it once.** Against a Worker that exists, the same command puts the
+placeholder in place of what is deployed and resets the Worker's routes, so
+after the cutover it would take the site down. `wrangler deploy` is never run
+for this Worker again.
 
 `prepare` writes `worker.jsonc` into the release folder: the Worker's name, the
 release's `public` folder as its assets, `auto-trailing-slash` and `404-page`
@@ -284,7 +373,17 @@ later than now is refused: a recorded time cannot be corrected, and the next
 command does not run until that time has passed. The same holds for the
 approval's `approved_at`. For
 `production`, record the approval first with `upload-command --stage
-production --approval approval.json`. Keep receipt files outside the
+production --approval approval.json`. `production` and `worker-deploy` also
+take `--hosting`, the account read again in the last 15 minutes (above):
+
+```text
+python -B -m scripts.release_driver upload-command --release RELEASE --stage production --approval approval.json
+python -B -m scripts.run_release_command --release RELEASE --stage production --receipt production-receipt.json --hosting HOSTING_CHECK_READ_JUST_NOW.json
+```
+
+The 15 minutes are counted to the moment the command starts, after the
+recorder has verified the release's files, which takes a while. Keep receipt
+files outside the
 repository and outside the release folder; the recorder refuses one inside
 the release, where it would be published or archived.
 

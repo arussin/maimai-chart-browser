@@ -22,18 +22,27 @@ import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from scripts import prepare_data_release as data
 from scripts import prepare_interface_release as tool
+from scripts import site_worker
 
 PROJECT = "maimai-party"
 SCHEMA = "maimai-release-driver-1"
-RECEIPT_SCHEMA = "maimai-release-command-receipt-1"
+RECEIPT_SCHEMA = "maimai-release-command-receipt-2"
+# The first form carried no reading of the account before a production stage. It was never
+# used for a published release; a receipt in it is named for what it is and refused.
+EARLIER_RECEIPT_SCHEMA = "maimai-release-command-receipt-1"
 PAGES_STAGES = ("preview", "production")
 WORKER_STAGES = ("worker-version", "worker-deploy")
+# The stages that change what is published. Before each, the account is read again.
+PRODUCTION_STAGES = ("production", "worker-deploy")
+# The hostname visitors use. A route from it to the site Worker is the cutover.
+PRODUCTION_HOST = str(urlsplit(tool.LIVE_MANIFEST).hostname)
 WORKER_FIELDS = ("name", "compatibility_date", "account_id", "base_version", "serves_production")
 PAGES_EVIDENCE = "owner-supplied; no hosting or uploader call by driver"
 WORKER_EVIDENCE = "owner-supplied checks and the command's receipt; no hosting call by driver"
@@ -121,19 +130,10 @@ def upload_argv(release, state, stage):
 def worker_config(spec, release):
     """Wrangler's configuration for this release's Worker version. It names no route:
     versions never touch routes, and the production route has one owner elsewhere."""
-    value = {
-        "name": spec["worker"]["name"],
-        "compatibility_date": spec["worker"]["compatibility_date"],
-        "assets": {
-            "directory": (Path(release) / "public").as_posix(),
-            "html_handling": "auto-trailing-slash",
-            "not_found_handling": "404-page",
-        },
-        "workers_dev": False,
-        "preview_urls": True,
-        "observability": {"enabled": False},
-    }
-    return json.dumps(value, indent=2) + "\n"
+    worker = spec["worker"]
+    return site_worker.configuration(
+        worker["name"], worker["compatibility_date"], Path(release) / "public"
+    )
 
 
 def worker_argv(release, state, stage, version=None):
@@ -159,28 +159,20 @@ def loaded_library():
     return Path(library.__file__).resolve()
 
 
-def validate_worker(worker, base_release):
+def validate_worker(worker, base_release=None):
     """The worker section: which Worker, on which account, replacing which version, and
-    whether it already answers the production hostname."""
+    whether it already answers the production hostname. When a release is prepared, the
+    version is also held against what its base release recorded."""
     tool.require(
         isinstance(worker, dict) and set(worker) == set(WORKER_FIELDS),
         "The worker section takes exactly: " + ", ".join(WORKER_FIELDS),
     )
-    name, compatibility = worker["name"], worker["compatibility_date"]
+    name = worker["name"]
+    tool.require(site_worker.valid_name(name), "Invalid Worker name")
     tool.require(
-        isinstance(name, str)
-        and re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", name) is not None,
-        "Invalid Worker name",
+        site_worker.valid_compatibility_date(worker["compatibility_date"]),
+        "Invalid Worker compatibility date",
     )
-    try:
-        dated = (
-            isinstance(compatibility, str)
-            and re.fullmatch(r"\d{4}-\d{2}-\d{2}", compatibility) is not None
-            and date.fromisoformat(compatibility) is not None
-        )
-    except ValueError:
-        dated = False
-    tool.require(dated, "Invalid Worker compatibility date")
     tool.require(
         isinstance(worker["account_id"], str)
         and re.fullmatch(r"[0-9a-f]{32}", worker["account_id"]) is not None,
@@ -194,6 +186,8 @@ def validate_worker(worker, base_release):
         type(worker["serves_production"]) is bool,
         "The Worker's serves_production is a JSON boolean",
     )
+    if base_release is None:
+        return
     previous = Path(base_release) / "worker-deployment.json"
     if previous.is_file():
         earlier = tool.read(previous)
@@ -322,6 +316,15 @@ def prepare(spec_path):
     spec = validate_spec(tool.read(spec_path))
     release = Path(spec["release"])
     tool.require(not release.exists(), "Release already exists; use a fresh folder")
+    # Before anything is built: the Worker is where the section says it is. The prepare tool
+    # checks the Pages part of the same file.
+    worker_hosting = (
+        site_worker.checked_hosting(
+            Path(spec["hosting_check"]), spec["worker"], PRODUCTION_HOST, clock()
+        )
+        if "worker" in spec
+        else None
+    )
     args = argparse.Namespace(
         **{
             "export_artwork_source": None,
@@ -338,6 +341,13 @@ def prepare(spec_path):
     rows, inventory_sha, _ = tool.baseline(release)
     receipt = tool.read(release / "preparation.json")
     tool.require(receipt["inventory_sha256"] == inventory_sha, "Preparation inventory mismatch")
+    if worker_hosting is not None:
+        # The prepare tool read the same file for its own part, and keeps the whole of it.
+        tool.require(
+            digest(spec["hosting_check"]) == worker_hosting["sha256"]
+            and same_reading(worker_hosting, receipt.get("hosting_check")),
+            "The hosting check changed while the release was being prepared",
+        )
     summary = summarize(Path(spec["base_release"]), release, prior, rows)
     tool.save(release / "review-summary.json", summary)
     state = {
@@ -354,6 +364,8 @@ def prepare(spec_path):
         ) as out:
             out.write(worker_config(spec, release))
         state["worker_config_sha256"] = digest(release / "worker.jsonc")
+        # What the account showed of the Worker when the release was prepared.
+        state["worker_hosting"] = worker_hosting
     tool.save(release / "driver.json", state)
     print(
         json.dumps(
@@ -380,6 +392,14 @@ def prepare(spec_path):
     print("Next: review these changes, then request upload-command --stage preview.")
 
 
+def same_reading(observed, hosting):
+    """Whether the driver's reading of the Worker is the one in a hosting check as kept."""
+    return isinstance(hosting, dict) and all(
+        name in observed and observed[name] == hosting.get(name)
+        for name in ("observed_at", "account_id", "worker")
+    )
+
+
 def load(release):
     release = tool.checked(release)
     state = tool.read(release / "driver.json")
@@ -395,7 +415,32 @@ def load(release):
     rows, inventory_sha, manifest = tool.baseline(release)
     tool.require(inventory_sha == state["inventory_sha256"], "Release inventory changed")
     if "worker" in state["spec"]:
-        validate_worker(state["spec"]["worker"], state["spec"]["base_release"])
+        worker = state["spec"]["worker"]
+        # The base release is not read again here: it was at preparation, and its folder
+        # may since have been archived.
+        validate_worker(worker)
+        # The section still agrees with what the account showed when the release was
+        # prepared, as the preparation receipt keeps it. Its age is not judged here: the
+        # production stages read the account again.
+        tool.require(
+            "worker_hosting" in state,
+            "This release was prepared before the Worker's hosting check was kept with it. "
+            "Nothing was published from such a release; prepare it again",
+        )
+        observed = state["worker_hosting"]
+        hosting = tool.read(release / "preparation.json").get("hosting_check")
+        tool.require(
+            isinstance(observed, dict) and same_reading(observed, hosting),
+            "The reading of the Worker is not the one the release was prepared with",
+        )
+        site_worker.checked_observation(
+            observed,
+            worker,
+            PRODUCTION_HOST,
+            moment(observed["observed_at"]),
+            (worker["base_version"],),
+            site_worker.MAX_CHECK_AGE,
+        )
         tool.require(
             digest(release / "worker.jsonc") == state["worker_config_sha256"]
             and tool.raw_file(release / "worker.jsonc").decode()
@@ -474,6 +519,11 @@ def checked_receipt(value, release, state, stage, argv, ran_at, not_before=None)
     """A receipt run_release_command wrote for this stage of this release: the driver's own
     command, run to the end and to success on the release's account, in order."""
     tool.require(
+        not isinstance(value, dict) or value.get("schema") != EARLIER_RECEIPT_SCHEMA,
+        "This receipt is in the recorder's first form, which no published release used. "
+        "Run the stage again with the current recorder",
+    )
+    tool.require(
         isinstance(value, dict) and value.get("schema") == RECEIPT_SCHEMA, "Not a command receipt"
     )
     tool.require(
@@ -511,7 +561,31 @@ def checked_receipt(value, release, state, stage, argv, ran_at, not_before=None)
         "The command ran before the gate it follows",
     )
     tool.require(isinstance(value.get("observed"), dict), "Receipt lacks what the command reported")
+    if stage in PRODUCTION_STAGES:
+        # The account as it was read just before the command ran.
+        site_worker.checked_observation(
+            value.get("worker_observed"),
+            state["spec"]["worker"],
+            PRODUCTION_HOST,
+            started,
+            expected_versions(release, state, stage),
+            site_worker.MAX_ACTION_AGE,
+        )
+    else:
+        tool.require(
+            value.get("worker_observed") is None,
+            "Only a production stage's receipt carries a reading of the Worker",
+        )
     return value
+
+
+def expected_versions(release, state, stage):
+    """The versions the Worker may be at just before a production stage: the one the release
+    was built on, or, when a deploy is repeated, the approved one already in place."""
+    base = state["spec"]["worker"]["base_version"]
+    if stage == "worker-deploy":
+        return (base, worker_version_record(release, state)["version_id"])
+    return (base,)
 
 
 def named(value):
@@ -912,13 +986,17 @@ def command(release, stage, approval=None):
             + " --stage "
             + stage
             + " --receipt NEW_FILE_OUTSIDE_THE_RELEASE.json"
+            # Before a stage that changes what is published, the account is read again.
+            + (" --hosting HOSTING_CHECK_READ_JUST_NOW.json" if stage in PRODUCTION_STAGES else "")
         )
 
 
-def runnable(release, stage):
+def runnable(release, stage, hosting=None, at=None):
     """For run_release_command, at the moment it is about to run a stage: the command, what
     its receipt is bound to, the account and the time of the gate the command must follow,
-    after every gate has been checked again."""
+    after every gate has been checked again. Before a stage that changes what is published
+    the account must have been read again: the Worker may have moved, or the route may have
+    been added, since the release was prepared."""
     release, state, _, _ = load(release)
     uploader(state)
     tool.require(
@@ -941,13 +1019,34 @@ def runnable(release, stage):
         not_before = gate["approval"]["approved_at"]
     elif stage == "worker-deploy":
         not_before = pages_deployment(release, state)["released_at"]
+    observed = None
+    if stage in PRODUCTION_STAGES:
+        tool.require(
+            hosting is not None,
+            "Before a production stage the account is read again: give a fresh hosting check",
+        )
+        observed = site_worker.checked_hosting(
+            tool.checked(hosting),
+            state["spec"]["worker"],
+            PRODUCTION_HOST,
+            at or clock(),
+            expected_versions(release, state, stage),
+            site_worker.MAX_ACTION_AGE,
+        )
+    else:
+        tool.require(hosting is None, "Only the production stages take a hosting check")
     return {
         "release": str(release),
         "stage": stage,
         "argv": argv,
         "bound": receipt_binding(release, state, stage),
         "account_id": state["spec"]["worker"]["account_id"],
+        "worker_observed": observed,
         "not_before": not_before,
+        # Until when that reading may be acted on. The recorder checks it again at launch.
+        "read_by": None
+        if observed is None
+        else site_worker.stamp(moment(observed["observed_at"]) + site_worker.MAX_ACTION_AGE),
     }
 
 

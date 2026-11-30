@@ -46,6 +46,16 @@ from pathlib import Path
 
 MAX_FILE = 25 * 1024**2
 PAID_FILES = 100_000
+HOSTING_SCHEMAS = ("maimai-hosting-check-1", "maimai-hosting-check-2")
+# Past these shares of a limit, a release says so. A release over a limit is refused.
+FILES_WARNING, FILE_BYTES_WARNING = 0.8, 0.9
+# A Worker with static assets publishes whatever is in the folder. Pages leaves some of
+# these out of an upload by itself (node_modules, .git, .DS_Store) and treats others as
+# code or routing (_worker.js, _routes.json), so one release would behave differently on
+# the two hosts. The one dot folder with a public purpose is allowed, at the top only.
+UNPUBLISHABLE = ("node_modules",)
+PUBLISHABLE_DOT_FOLDERS = (".well-known",)
+PAGES_ONLY_FILES = ("_worker.js", "_routes.json")
 FREE_RESERVE = 30 * 1024**3
 LIVE_MANIFEST = "https://maimai.party/manifest.json"
 DATA = (
@@ -247,7 +257,8 @@ def live_manifest():
 def hosting_check(path, base_deployment):
     """Automated replacement for the capacity review: read back from the Cloudflare API."""
     check = read(path)
-    require(check.get("schema") == "maimai-hosting-check-1", "Unexpected hosting check")
+    # The second form also reads the site Worker; the driver checks that part.
+    require(check.get("schema") in HOSTING_SCHEMAS, "Unexpected hosting check")
     observed = datetime.fromisoformat(check["observed_at"].replace("Z", "+00:00"))
     require(
         0 <= (now() - observed).total_seconds() <= 3600,
@@ -283,6 +294,49 @@ def observed_manifest(args, hosting):
         "Saved manifest must be bound by live_manifest_sha256 in the fresh hosting check",
     )
     return raw
+
+
+def require_publishable(names):
+    """No dependency folder, no file or folder that begins with a dot other than a top-level
+    ``.well-known`` folder, and none of the files Pages treats as code. Pages skips
+    ``.git``, ``.DS_Store`` and ``node_modules`` when it uploads; a Worker would publish
+    them, and they would count toward its file limit."""
+    for name in names:
+        parts = name.split("/")
+        # At the top only, as a file or as a folder: Pages gives the name no meaning deeper.
+        require(
+            parts[0].lower() not in PAGES_ONLY_FILES,
+            "Pages would run or obey this file and a Worker would publish it: " + name,
+        )
+        for index, part in enumerate(parts):
+            allowed = index == 0 and len(parts) > 1 and part in PUBLISHABLE_DOT_FOLDERS
+            require(
+                part.lower() not in UNPUBLISHABLE and (not part.startswith(".") or allowed),
+                "A release may not hold this path; a Worker would publish it as it is: " + name,
+            )
+
+
+def headroom(rows):
+    """How much of each hosting limit a release uses, with a warning near a limit. The
+    limits are the same on Pages and on a Worker: 100,000 files, 25 MiB for one file."""
+    largest = max(rows, key=lambda name: (rows[name]["bytes"], name))
+    files_used = len(rows) / PAID_FILES
+    bytes_used = rows[largest]["bytes"] / MAX_FILE
+    warnings = []
+    if files_used >= FILES_WARNING:
+        warnings.append(
+            f"{len(rows):,} files is {files_used:.1%} of the {PAID_FILES:,} a release may hold"
+        )
+    if bytes_used >= FILE_BYTES_WARNING:
+        warnings.append(
+            f"{largest} is {bytes_used:.1%} of the {MAX_FILE // 1024**2} MiB one file may be"
+        )
+    return {
+        "files_used": round(files_used, 4),
+        "largest_file": largest,
+        "largest_file_used": round(bytes_used, 4),
+        "warnings": warnings,
+    }
 
 
 def configuration_changes(previous, current, *, allow_invitation_change=False):
@@ -745,6 +799,7 @@ def prepare(args):
     require(rows["manifest.json"] == prior["manifest.json"], "The production manifest would change")
     require(max(row["bytes"] for row in rows.values()) <= MAX_FILE, "Per-file Pages limit exceeded")
     require(len(rows) <= PAID_FILES, "Pages file limit for the paid plan exceeded")
+    require_publishable(rows)
     bind_source(args.expected_commit)
     materialize(release / "public", rows, delta, base / "public")
     verify(release / "public", rows)
@@ -791,6 +846,7 @@ def prepare(args):
             "files": PAID_FILES,
             "file_bytes": MAX_FILE,
             "largest_file_bytes": max(row["bytes"] for row in rows.values()),
+            "headroom": headroom(rows),
         },
         "hosting_check": hosting,
         "planner_refresh": refresh["receipt"],
@@ -801,26 +857,22 @@ def prepare(args):
         "remaining_gates": ["preview upload and checks", "Adam's approval before production"],
     }
     save(release / "preparation.json", receipt)
-    print(
-        json.dumps(
-            {
-                key: receipt[key]
-                for key in (
-                    "status",
-                    "files",
-                    "bytes",
-                    "changed_files",
-                    "added_files",
-                    "changed_pages",
-                    "added_pages",
-                    "changed_other",
-                    "added_other",
-                    "inventory_sha256",
-                )
-            },
-            indent=1,
+    shown = {
+        key: receipt[key]
+        for key in (
+            "status",
+            "files",
+            "bytes",
+            "changed_files",
+            "added_files",
+            "changed_pages",
+            "added_pages",
+            "changed_other",
+            "added_other",
+            "inventory_sha256",
         )
-    )
+    }
+    print(json.dumps({**shown, "warnings": receipt["limits"]["headroom"]["warnings"]}, indent=1))
 
 
 def main():

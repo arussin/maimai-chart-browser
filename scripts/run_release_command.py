@@ -1,6 +1,10 @@
 """Run one stage's command for a release and write the receipt the stage is recorded with.
 
   python -B -m scripts.run_release_command --release RELEASE --stage STAGE --receipt FILE
+      [--hosting HOSTING_CHECK]
+
+``--hosting`` is required for the two stages that change what is published, production and
+worker-deploy: the account read again in the last 15 minutes. Other stages refuse it.
 
 For a release whose specification has a ``worker`` section. The command is not taken from
 the caller. The release driver is asked for it at that moment, after it has verified the
@@ -175,7 +179,9 @@ def stop(process: Any) -> None:
         process.wait()
 
 
-def run(release: Path, stage: str, receipt: Path, *, echo: bool = True) -> int:
+def run(
+    release: Path, stage: str, receipt: Path, hosting: Path | None = None, *, echo: bool = True
+) -> int:
     """Run the stage's command and write its receipt. Returns the command's exit status,
     130 for a run that was cut short and 127 for one that could not start."""
     folder = tool.checked(release)
@@ -193,7 +199,7 @@ def run(release: Path, stage: str, receipt: Path, *, echo: bool = True) -> int:
         not receipt.exists() and not partial.exists(),
         "A receipt already exists there; each run gets its own",
     )
-    plan = driver.runnable(folder, stage)
+    plan = driver.runnable(folder, stage, hosting)
     quiet_folder(folder)
     tool.require(
         os.environ.get("CLOUDFLARE_ACCOUNT_ID") in (None, "", plan["account_id"]),
@@ -205,13 +211,22 @@ def run(release: Path, stage: str, receipt: Path, *, echo: bool = True) -> int:
     environment.update(
         WRANGLER_SEND_METRICS="false", CI="true", CLOUDFLARE_ACCOUNT_ID=plan["account_id"]
     )
+    # The command's start is taken here, after the release has been verified, which can
+    # take minutes: it is the start the receipt records and every time check uses.
+    started = driver.clock()
     # A command follows the gate before it. Checked now, because afterwards is too late: a
     # receipt that starts before that gate's recorded time is refused.
     not_before = plan.pop("not_before")
-    started = driver.clock()
     tool.require(
         not_before is None or started >= driver.moment(not_before),
         "The gate before this stage is dated later than now (" + str(not_before) + ")",
+    )
+    # The reading of the account must still be fresh at this moment, not only when the
+    # verification began.
+    read_by = plan.pop("read_by")
+    tool.require(
+        read_by is None or started <= driver.moment(read_by),
+        "The hosting check is now more than 15 minutes old; read the account again",
     )
     value: dict[str, Any] = {
         "schema": SCHEMA,
@@ -307,8 +322,13 @@ def main(arguments: list[str] | None = None) -> int:
     parser.add_argument("--release", type=Path, required=True)
     parser.add_argument("--stage", choices=tuple(driver.RECORDS), required=True)
     parser.add_argument("--receipt", type=Path, required=True)
+    parser.add_argument(
+        "--hosting",
+        type=Path,
+        help="production and worker-deploy: a hosting check read in the last 15 minutes",
+    )
     args = parser.parse_args(arguments)
-    return run(args.release, args.stage, args.receipt)
+    return run(args.release, args.stage, args.receipt, args.hosting)
 
 
 if __name__ == "__main__":
