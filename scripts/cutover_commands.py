@@ -39,6 +39,7 @@ from maimai_intelligence.hosting_addresses import (
     zone_redirect_rules,
 )
 from maimai_intelligence.public_routes import ROUTE_MODEL
+from scripts import site_worker
 
 READING_SCHEMA = "maimai-zone-reading-1"
 REVIEW_SCHEMA = "maimai-reviewed-rules-1"
@@ -382,11 +383,8 @@ def check_route(route: dict[str, Any], host: str) -> None:
     stands for any run of characters. A route with no Worker sends its requests past every
     Worker, so it would keep part of the site on Pages."""
     pattern = route["pattern"]
-    # Whatever stands before "://" is a scheme, wildcards included.
-    scheme = re.match(r"[^/]*://", pattern)
-    name, slash, path = (pattern[scheme.end() :] if scheme else pattern).partition("/")
-    name = name.lower()
-    if re.fullmatch(".*".join(map(re.escape, name.split("*"))), host) is None:
+    scheme, name, slash, path = site_worker.route_parts(pattern)
+    if not site_worker.route_reaches(pattern, host):
         return
     require(
         scheme is None

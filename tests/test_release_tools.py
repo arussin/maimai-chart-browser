@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import ClassVar
 from unittest.mock import patch
@@ -18,6 +18,7 @@ from unittest.mock import patch
 from scripts import prepare_interface_release as tool
 from scripts import release_driver as driver
 from scripts import run_release_command as runner
+from scripts import site_worker
 
 NS = 'xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"'
 
@@ -504,6 +505,169 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(groups["brand_assets"], ["favicon.ico", "og-image.png"])
         self.assertEqual(sum(map(len, groups.values())), len(names))
 
+    def test_a_path_pages_leaves_out_and_a_worker_would_publish_is_refused(self):
+        tool.require_publishable(
+            [
+                "index.html",
+                "en/songs/a/index.html",
+                ".well-known/security.txt",
+                "a.b/c.d",
+                "_headers",
+                "_redirects",
+                "browser/_worker.js",
+            ]
+        )
+        for name in (
+            ".git/config",
+            "media/.DS_Store",
+            "node_modules/pkg/index.js",
+            "browser/node_modules/pkg.js",
+            "a/.hidden/b.txt",
+            ".env",
+            "a/.well-known-not/x",
+            # The one dot folder with a public purpose, and only as a folder at the top.
+            ".well-known",
+            "media/.well-known",
+            "a/.well-known/x",
+            # Names are compared without regard to case, as the file systems here do.
+            "Node_Modules/pkg.js",
+            # Pages would run or obey these; a Worker would publish them as files.
+            "_worker.js",
+            "_routes.json",
+            "_Worker.js",
+            # Pages also runs a folder of that name.
+            "_worker.js/index.js",
+        ):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "would publish"):
+                tool.require_publishable(["index.html", name])
+
+    def test_a_release_near_a_hosting_limit_says_so(self):
+        def rows(count, largest):
+            value = {f"file-{number}": {"bytes": 1, "sha256": ""} for number in range(count - 1)}
+            return {**value, "data/largest.json": {"bytes": largest, "sha256": ""}}
+
+        # The live release: far from the file limit, close to the limit for one file.
+        self.assertEqual(
+            tool.headroom(rows(38_870, 25_100_660)),
+            {
+                "files_used": 0.3887,
+                "largest_file": "data/largest.json",
+                "largest_file_used": 0.9575,
+                "warnings": ["data/largest.json is 95.8% of the 25 MiB one file may be"],
+            },
+        )
+        self.assertEqual(tool.headroom(rows(100, 23_592_959))["warnings"], [])
+        self.assertEqual(len(tool.headroom(rows(100, 23_592_960))["warnings"]), 1)
+        self.assertEqual(tool.headroom(rows(79_999, 1))["warnings"], [])
+        self.assertEqual(
+            tool.headroom(rows(80_000, 1))["warnings"],
+            ["80,000 files is 80.0% of the 100,000 a release may hold"],
+        )
+        # A count just under the limit is not rounded up to it, and both warnings can fire.
+        self.assertEqual(
+            tool.headroom(rows(99_500, 26_214_400))["warnings"],
+            [
+                "99,500 files is 99.5% of the 100,000 a release may hold",
+                "data/largest.json is 100.0% of the 25 MiB one file may be",
+            ],
+        )
+        # Of two files of the same size, the one named is always the same.
+        tied = {name: {"bytes": 5, "sha256": ""} for name in ("b.json", "a.json", "c.json")}
+        self.assertEqual(tool.headroom(tied)["largest_file"], "c.json")
+
+    def test_both_prepare_tools_apply_the_path_rule_and_record_the_headroom(self):
+        # Neither tool can be run here end to end, so this only guards against the calls
+        # being dropped: the rule before anything is written, the headroom in the receipt.
+        import inspect
+
+        for module, prefix in ((tool, ""), (driver.data, "tool.")):
+            source = inspect.getsource(module.prepare)
+            with self.subTest(module=module.__name__):
+                self.assertLess(
+                    source.index(prefix + "require_publishable(rows)"), source.index("materialize(")
+                )
+                self.assertIn('"headroom": ' + prefix + "headroom(rows)", source)
+                self.assertIn('receipt["limits"]["headroom"]["warnings"]', source)
+
+    def test_the_capacity_review_is_written_from_either_form_of_the_hosting_check(self):
+        import runpy
+
+        from maimai_intelligence.publication_capacity import read_capacity_review
+
+        script = Path(tool.__file__).with_name("write_capacity_review.py")
+        deployment = "00000000-0000-0000-0000-000000000001"
+        live = self.base / "live"
+        live.mkdir()
+        site = {"production_deployment": deployment, "files": 38_870, "uploader": "wrangler"}
+        tool.save(live / "deployment.json", {"site": site, "released_at": "2026-11-24T00:00:00Z"})
+        for number, accepted in ((1, True), (2, True), (3, False)):
+            hosting = self.base / f"capacity-hosting-{number}.json"
+            tool.save(
+                hosting,
+                {
+                    "schema": f"maimai-hosting-check-{number}",
+                    "observed_at": tool.now().isoformat(),
+                    "account_id": "0" * 31 + "1",
+                    "project": "maimai-party",
+                    "zone_plan": "Pro Website",
+                    "pages_wrangler_major_version": "4",
+                    "production_deployment": deployment,
+                    # The second form also reads the Worker; the review keeps the whole check.
+                    **(
+                        {
+                            "worker": {
+                                "name": "maimai-party-site",
+                                "deployed": [
+                                    {
+                                        "version_id": "0" * 8 + "-0000-4000-8000-" + "0" * 12,
+                                        "percentage": 100,
+                                    }
+                                ],
+                                "deployed_at": "2026-11-30T10:00:00Z",
+                                "routes": [],
+                            }
+                        }
+                        if number == 2
+                        else {}
+                    ),
+                },
+            )
+            output = self.base / f"review-{number}"
+            arguments = [str(script), str(hosting), str(live), str(output)]
+            with self.subTest(number=number), patch.object(sys, "argv", arguments):
+                with patch.object(sys, "stdout", io.StringIO()) as printed:
+                    if not accepted:
+                        with self.assertRaisesRegex(SystemExit, "Unexpected hosting check"):
+                            runpy.run_path(str(script), run_name="__main__")
+                        self.assertFalse(output.exists())
+                        continue
+                    runpy.run_path(str(script), run_name="__main__")
+                written = json.loads(printed.getvalue())
+                review = read_capacity_review(written["review"], written["sha256"])
+                self.assertEqual((review.project, review.plan), ("maimai-party", "pro"))
+
+    def test_both_forms_of_the_hosting_check_are_read_for_the_pages_part(self):
+        deployment = "00000000-0000-0000-0000-000000000001"
+        check = {
+            "observed_at": tool.now().isoformat(),
+            "project": "maimai-party",
+            "source": "direct-upload",
+            "zone_plan": "Pro Website",
+            "pages_wrangler_major_version": "4",
+            "production_deployment": deployment,
+        }
+        for number, accepted in ((1, True), (2, True), (3, False)):
+            path = self.base / f"hosting-{number}.json"
+            tool.save(path, {**check, "schema": f"maimai-hosting-check-{number}"})
+            with self.subTest(number=number):
+                if accepted:
+                    self.assertEqual(
+                        tool.hosting_check(path, deployment)["project"], "maimai-party"
+                    )
+                else:
+                    with self.assertRaisesRegex(ValueError, "Unexpected hosting check"):
+                        tool.hosting_check(path, deployment)
+
     def test_repeat_inputs_produce_identical_metadata_bytes(self):
         old = {"index.html": b"home", "_headers": b"old\n", "sitemap.xml": sitemap([("", None)])}
         prior = self.record(old)
@@ -625,12 +789,36 @@ class DriverGates(unittest.TestCase):
         "production": ("02:10", "02:20", "03:00"),
         "worker-deploy": ("03:05", "03:06", "03:10"),
     }
+    # When the account was read again, just before each stage that changes what is published.
+    READ = {"production": "02:05", "worker-deploy": "03:01"}
 
     def at(self, clock):
         return "2026-11-23T" + clock + ":00Z"
 
+    def hosting(self, **changes):
+        """A hosting check, read five minutes ago, that shows the Worker as the section
+        describes it: this Worker, on this account, with the base version alone at 100%."""
+        worker = self.spec["worker"]
+        seen = {
+            "name": worker["name"],
+            "deployed": [{"version_id": worker["base_version"], "percentage": 100}],
+            "deployed_at": "2026-11-22T10:00:00Z",
+            "routes": ["maimai.party/*"] if worker["serves_production"] else [],
+        }
+        observed = driver.clock() - timedelta(minutes=5)
+        value = {
+            "schema": "maimai-hosting-check-2",
+            "observed_at": observed.isoformat().replace("+00:00", "Z"),
+            "account_id": worker["account_id"],
+            **changes,
+            "worker": {**seen, **changes.get("worker", {})},
+        }
+        (self.root / "hosting.json").write_text(json.dumps(value), "utf-8")
+        return value
+
     def prepare_with_worker(self, kind="interface", **worker):
         self.spec = {**self.spec, "worker": {**self.WORKER, **worker}}
+        self.hosting()
         return self.prepare(kind)
 
     def expected_argv(self, stage, kind=None):
@@ -670,11 +858,28 @@ class DriverGates(unittest.TestCase):
             },
         }[stage]
 
+    def reading(self, stage, **changes):
+        """What the account showed of the Worker just before a production stage ran."""
+        worker = self.spec["worker"]
+        seen = {
+            "name": worker["name"],
+            "deployed": [{"version_id": worker["base_version"], "percentage": 100}],
+            "deployed_at": "2026-11-22T10:00:00Z",
+            "routes": ["maimai.party/*"] if worker["serves_production"] else [],
+        }
+        value = {
+            "sha256": "ab" * 32,
+            "observed_at": self.at(self.READ[stage]),
+            "account_id": worker["account_id"],
+            **changes,
+        }
+        return {**value, "worker": {**seen, **changes.get("worker", {})}}
+
     def receipt(self, stage, name=None, /, **changes):
         """A receipt as the recorder writes it, for a run on the fictional morning."""
         state = tool.read(self.release / "driver.json")
         value = {
-            "schema": "maimai-release-command-receipt-1",
+            "schema": "maimai-release-command-receipt-2",
             "outcome": "completed",
             "release": str(self.release),
             "stage": stage,
@@ -688,6 +893,7 @@ class DriverGates(unittest.TestCase):
             "seconds": 240.5,
             "observed": self.observed(stage),
             "output_lines": 12,
+            "worker_observed": self.reading(stage) if stage in self.READ else None,
         }
         path = self.root / (name or stage + "-receipt.json")
         path.write_text(json.dumps({**value, **changes}), "utf-8")
@@ -807,9 +1013,99 @@ class DriverGates(unittest.TestCase):
         self.assertEqual(
             state["worker_config_sha256"], driver.digest(self.release / "worker.jsonc")
         )
+        self.assertEqual(
+            (self.release / "worker.jsonc").read_text("utf-8"),
+            site_worker.configuration("maimai-party-site", "2026-11-27", self.release / "public"),
+        )
         (self.release / "worker.jsonc").write_text('{"name": "other"}\n', "utf-8")
         with self.assertRaisesRegex(ValueError, "Worker configuration changed"):
             driver.status(self.release)
+
+    def test_a_release_is_prepared_only_where_the_hosting_check_shows_the_worker_to_be(self):
+        self.spec = {**self.spec, "worker": dict(self.WORKER)}
+        other = "55555555-5555-4555-8555-555555555555"
+        base = {"version_id": self.EARLIER, "percentage": 100}
+        late = (driver.clock() - timedelta(hours=1, seconds=1)).isoformat()
+        ahead = (driver.clock() + timedelta(seconds=1)).isoformat()
+        cases = (
+            # The Pages-only form of the check says nothing about the Worker.
+            ({"schema": "maimai-hosting-check-1"}, "needs a hosting check that reads the Worker"),
+            ({"observed_at": late}, "Refresh the hosting check"),
+            ({"observed_at": ahead}, "Refresh the hosting check"),
+            ({"account_id": "f" * 32}, "another account"),
+            ({"worker": {"name": "another-worker"}}, "read another Worker"),
+            # The Worker has moved since the section was written, or shares its traffic.
+            ({"worker": {"deployed": [{**base, "version_id": other}]}}, "not at the version"),
+            (
+                {"worker": {"deployed": [{**base, "percentage": 50}, {**base, "percentage": 50}]}},
+                "not at the version",
+            ),
+            ({"worker": {"deployed": []}}, "not at the version"),
+            ({"worker": {"note": "extra"}}, "worker part takes exactly"),
+            ({"worker": {"routes": "maimai.party/*"}}, "worker part takes exactly"),
+            ({"worker": {"deployed_at": "not-a-time"}}, "time is text with an explicit timezone"),
+            ({"worker": {"deployed_at": "2026-11-22T10:00:00"}}, "explicit timezone"),
+            ({"worker": {"deployed_at": "2099-01-01T00:00:00Z"}}, "deployed after it was read"),
+            # A route that can reach the production hostname in any form but the plain one.
+            *(
+                ({"worker": {"routes": [pattern]}}, "can match the production hostname but is not")
+                for pattern in (
+                    "https://maimai.party/*",
+                    "MAIMAI.PARTY/*",
+                    "*maimai.party/*",
+                    "*/*",
+                    "maimai.party/app/*",
+                    "*://maimai.party/*",
+                )
+            ),
+            # The section says Pages still answers the hostname, and the zone says otherwise.
+            (
+                {"worker": {"routes": ["maimai.party/*"]}},
+                "does not serve production, but the zone has route maimai.party/\\* to it",
+            ),
+        )
+        for changes, message in cases:
+            (self.root / "spec.json").unlink(missing_ok=True)
+            self.hosting(**changes)
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, message):
+                self.prepare()
+            # Refused before anything is built.
+            self.assertFalse(self.release.exists())
+        # And the other way round.
+        self.spec["worker"]["serves_production"] = True
+        (self.root / "spec.json").unlink(missing_ok=True)
+        self.hosting(worker={"routes": ["next.maimai.party/*"]})
+        with self.assertRaisesRegex(ValueError, "serves production, but the zone has no route"):
+            self.prepare()
+        self.assertFalse(self.release.exists())
+        (self.root / "spec.json").unlink(missing_ok=True)
+        # A check that changes while the release is being built is not the one that was read.
+        self.hosting(worker={"routes": ["maimai.party/*"]})
+        original = self.make_release
+
+        def swapped(*arguments):
+            self.hosting(worker={"routes": ["maimai.party/*", "next.maimai.party/*"]})
+            original(*arguments)
+
+        with patch.object(self, "make_release", swapped):
+            with self.assertRaisesRegex(ValueError, "hosting check changed while the release"):
+                self.prepare()
+        (self.root / "spec.json").unlink()
+        self.spec["release"] = str(self.root / "release-2")
+        self.release = self.root / "release-2"
+        check = self.hosting(worker={"routes": ["maimai.party/*", "next.maimai.party/*"]})
+        state = self.prepare()
+        # What the account showed is kept with the release, and bound into its receipts.
+        self.assertEqual(
+            state["worker_hosting"],
+            {
+                "sha256": driver.digest(self.root / "hosting.json"),
+                "observed_at": check["observed_at"],
+                "account_id": self.ACCOUNT,
+                "worker": check["worker"],
+            },
+        )
+        self.assertEqual(driver.PRODUCTION_HOST, "maimai.party")
 
     def test_a_release_without_a_worker_section_is_recorded_as_before(self):
         self.prepare()
@@ -865,6 +1161,7 @@ class DriverGates(unittest.TestCase):
         self.assertIn(driver.powershell(self.expected_argv("worker-version")), printed)
         self.assertIn("scripts.run_release_command", printed)
         self.assertIn("--stage worker-version", printed)
+        self.assertNotIn("--hosting", printed)
         self.record_version()
         with self.assertRaises(FileExistsError):
             self.record_version()
@@ -914,6 +1211,9 @@ class DriverGates(unittest.TestCase):
             driver.retain(self.release, self.root / "archive.zip", self.root)
         printed = self.quiet("worker-deploy")
         self.assertIn(driver.powershell(self.expected_argv("worker-deploy")), printed)
+        # The hint for a stage that changes what is published asks for the fresh reading.
+        self.assertIn("--stage worker-deploy --receipt", printed)
+        self.assertIn("--hosting HOSTING_CHECK_READ_JUST_NOW.json", printed)
         self.record_deploy()
         recorded = tool.read(self.release / "worker-deployment.json")
         self.assertEqual(
@@ -983,6 +1283,8 @@ class DriverGates(unittest.TestCase):
         argv = self.expected_argv("worker-version")
         wrong_receipts = (
             ({"schema": "something-else"}, "Not a command receipt"),
+            # The recorder's first form had no reading of the account before production.
+            ({"schema": "maimai-release-command-receipt-1"}, "recorder's first form"),
             ({"outcome": "started"}, "not recorded as completed"),
             ({"outcome": "interrupted"}, "not recorded as completed"),
             ({"release": str(self.base)}, "different command, stage or state"),
@@ -1007,6 +1309,11 @@ class DriverGates(unittest.TestCase):
             ({"observed": {"worker_version": self.EARLIER}}, "does not name this version"),
             ({"observed": {"worker_version": None}}, "does not name this version"),
             ({"observed": None}, "lacks what the command reported"),
+            # Only the stages that change what is published carry a reading of the Worker.
+            (
+                {"worker_observed": self.reading("production")},
+                "Only a production stage's receipt",
+            ),
         )
         for wrong, message in wrong_receipts:
             with self.subTest(wrong=wrong), self.assertRaisesRegex(ValueError, message):
@@ -1039,6 +1346,24 @@ class DriverGates(unittest.TestCase):
         self.approve_again(worker_version=self.VERSION)
         with self.assertRaisesRegex(ValueError, "before the gate it follows"):
             self.production(receipt=self.receipt("production", started_at=self.at("01:50")))
+        # Before production the account was read again, and the receipt carries that reading.
+        other = "55555555-5555-4555-8555-555555555555"
+        moved = {"deployed": [{"version_id": other, "percentage": 100}]}
+        for reading, message in (
+            (None, "reading of the Worker takes exactly"),
+            (self.reading("production", observed_at=self.at("01:54")), "maximum age is 15 minutes"),
+            (self.reading("production", observed_at=self.at("02:11")), "maximum age is 15 minutes"),
+            (self.reading("production", account_id="f" * 32), "another account"),
+            (self.reading("production", sha256="short"), "reading of the Worker takes exactly"),
+            # Someone deployed to the Worker, or added the route, after the release was prepared.
+            (self.reading("production", worker=moved), "not at the version this release names"),
+            (
+                self.reading("production", worker={"routes": ["maimai.party/*"]}),
+                "does not serve production, but the zone has route",
+            ),
+        ):
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                self.production(receipt=self.receipt("production", worker_observed=reading))
         self.production()
         # Until the Worker deploy seals it, so is the Pages production record.
         for change, message in (
@@ -1059,10 +1384,14 @@ class DriverGates(unittest.TestCase):
             self.refused_while(
                 "deployment.json", change, message, lambda: self.quiet("worker-deploy")
             )
-        other = "55555555-5555-4555-8555-555555555555"
         deployed = self.observed("worker-deploy")
         wrong_deploys = (
             ({"started_at": self.at("02:59")}, "before the gate it follows"),
+            (
+                {"worker_observed": self.reading("worker-deploy", worker=moved)},
+                "at neither base_version nor the approved version",
+            ),
+            ({"worker_observed": None}, "reading of the Worker takes exactly"),
             ({"outcome": "interrupted"}, "not recorded as completed"),
             ({"exit_code": 2}, "did not succeed"),
             ({"stage": "worker-version"}, "different command, stage or state"),
@@ -1128,7 +1457,13 @@ class DriverGates(unittest.TestCase):
             checks = self.checks("t3.json", checks=told, first_attempt_replaced=other)
             self.record_deploy({"observed": again}, checks_path=checks)
         checks = self.checks("t4.json", checks=told, first_attempt_replaced=self.EARLIER)
-        self.record_deploy({"observed": again}, checks_path=checks)
+        # Read just before the repeat, the account showed the approved version in place.
+        in_place = {"deployed": [{"version_id": self.VERSION, "percentage": 100}]}
+        repeat = {
+            "observed": again,
+            "worker_observed": self.reading("worker-deploy", worker=in_place),
+        }
+        self.record_deploy(repeat, checks_path=checks)
         recorded = tool.read(self.release / "worker-deployment.json")
         self.assertEqual(recorded["rollback_version"], self.EARLIER)
         self.assertEqual(
@@ -1227,22 +1562,53 @@ class DriverGates(unittest.TestCase):
         self.production()
         # What the section says is bound into every receipt and into the approval's gate:
         # which host answers the production hostname cannot be changed after the fact.
-        for change in (
-            lambda value: value["spec"]["worker"].update(serves_production=True),
-            lambda value: value["spec"]["worker"].update(base_version=self.VERSION),
-            lambda value: value["spec"]["worker"].update(account_id="f" * 32),
+        # The section must also still agree with what the account showed at preparation.
+        for change, message in (
+            (
+                lambda value: value["spec"]["worker"].update(serves_production=True),
+                "serves production, but the zone has no route",
+            ),
+            (
+                lambda value: value["spec"]["worker"].update(base_version=self.VERSION),
+                "not at the version this release names as base_version",
+            ),
+            (lambda value: value["spec"]["worker"].update(account_id="f" * 32), "another account"),
+            (
+                lambda value: value["worker_hosting"]["worker"].update(routes=["x.example/*"]),
+                "not the one the release was prepared with",
+            ),
+            # A release prepared before the reading was kept is named for what it is.
+            (lambda value: value.pop("worker_hosting"), "prepared before the Worker's hosting"),
+            # Anything else in the file is caught by the receipts, which bind it whole.
+            (lambda value: value.update(note="edited"), "different command, stage or"),
         ):
             for action in (None, lambda: self.quiet("worker-deploy")):
-                self.refused_while("driver.json", change, "different command, stage or", action)
+                self.refused_while("driver.json", change, message, action)
             self.refused_while(
                 "driver.json",
                 change,
-                "different command, stage or",
-                lambda: runner.run(self.release, "worker-deploy", self.root / "no.json"),
+                message,
+                lambda: runner.run(
+                    self.release, "worker-deploy", self.root / "no.json", self.root / "hosting.json"
+                ),
             )
         self.assertFalse((self.root / "no.json").exists())
         self.record_deploy()
         self.assertEqual(self.next_gate(), "retain")
+
+    def test_the_reading_must_still_be_fresh_when_the_command_is_about_to_start(self):
+        self.prepare_with_worker()
+        self.through("approval")
+        noon = driver.clock()
+        # Read 14 minutes before the recorder began. Verifying the release then took two
+        # minutes, so at launch the reading is 16 minutes old.
+        aged = self.read_again("aged.json", observed_at=(noon - timedelta(minutes=14)).isoformat())
+        self.clock.stop()
+        with patch.object(driver, "clock", side_effect=[noon, noon + timedelta(minutes=2)]):
+            with self.assertRaisesRegex(ValueError, "now more than 15 minutes old"):
+                runner.run(self.release, "production", self.root / "aged-receipt.json", aged)
+        # Refused before the receipt is reserved, so nothing was started.
+        self.assertFalse((self.root / "aged-receipt.json").exists())
 
     def test_whichever_host_answers_the_production_hostname_shows_the_live_manifest(self):
         # Before the cutover Pages answers it: Pages production needs the live manifest, and
@@ -1338,13 +1704,21 @@ class DriverGates(unittest.TestCase):
             return []
         return [json.loads(line) for line in path.read_text("utf-8").splitlines()]
 
-    def run_stage(self, stage, name=None):
+    def run_stage(self, stage, name=None, hosting=None):
         receipt = self.root / (name or stage + "-ran.json")
+        arguments = ["--release", str(self.release), "--stage", stage, "--receipt", str(receipt)]
+        if hosting is not None:
+            arguments += ["--hosting", str(hosting)]
         with patch.object(sys, "stdout", io.StringIO()) as output:
-            code = runner.main(
-                ["--release", str(self.release), "--stage", stage, "--receipt", str(receipt)]
-            )
+            code = runner.main(arguments)
         return code, receipt, output.getvalue()
+
+    def read_again(self, name="read-again.json", **changes):
+        """The account read again just now, saved beside the first hosting check."""
+        value = self.hosting(**changes)
+        path = self.root / name
+        path.write_text(json.dumps(value), "utf-8")
+        return path
 
     def cli(self, *arguments):
         with patch.object(sys, "argv", ["release_driver", *map(str, arguments)]):
@@ -1395,6 +1769,9 @@ class DriverGates(unittest.TestCase):
         (self.root / "held.json.partial").unlink()
         with self.assertRaisesRegex(ValueError, "Record Adam's approval|preview-upload"):
             self.run_stage("production", "too-early.json")
+        # Only the stages that change what is published take a fresh reading of the account.
+        with self.assertRaisesRegex(ValueError, "Only the production stages take a hosting check"):
+            self.run_stage("preview", "unread.json", self.read_again())
         self.assertEqual(self.calls(), [])
         settings = {"WRANGLER_LOG": "debug", "COLUMNS": "40", "CLOUDFLARE_ACCOUNT_ID": ""}
         with patch.dict(os.environ, settings):
@@ -1404,7 +1781,7 @@ class DriverGates(unittest.TestCase):
         self.assertEqual(
             {name: value[name] for name in ("schema", "outcome", "release", "stage", "argv")},
             {
-                "schema": "maimai-release-command-receipt-1",
+                "schema": "maimai-release-command-receipt-2",
                 "outcome": "completed",
                 "release": str(self.release),
                 "stage": "preview",
@@ -1466,13 +1843,62 @@ class DriverGates(unittest.TestCase):
         self.approve_again(worker_version=self.VERSION, approved_at=runner.now())
         with self.assertRaisesRegex(ValueError, "Publish and record Pages first"):
             self.run_stage("worker-deploy", "before-pages.json")
-        code, receipt, _ = self.run_stage("production")
+        # A stage that changes what is published needs the account read again just before.
+        other = "55555555-5555-4555-8555-555555555555"
+        long_ago = (driver.clock() - timedelta(minutes=16)).isoformat()
+        for hosting, message in (
+            (None, "the account is read again"),
+            (self.read_again("old.json", observed_at=long_ago), "maximum age is 15 minutes"),
+            (
+                self.read_again(
+                    "moved.json", worker={"deployed": [{"version_id": other, "percentage": 100}]}
+                ),
+                "not at the version this release names as base_version",
+            ),
+            (
+                self.read_again("routed.json", worker={"routes": ["maimai.party/*"]}),
+                "does not serve production, but the zone has route",
+            ),
+        ):
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                self.run_stage("production", "unread.json", hosting)
+        fresh = self.read_again()
+        code, receipt, _ = self.run_stage("production", hosting=fresh)
+        value = tool.read(receipt)
+        self.assertEqual((code, value["observed"]), (0, {"pages_deployment": self.prod_id[:8]}))
         self.assertEqual(
-            (code, tool.read(receipt)["observed"]), (0, {"pages_deployment": self.prod_id[:8]})
+            (value["worker_observed"]["sha256"], value["worker_observed"]["worker"]["deployed"]),
+            (driver.digest(fresh), [{"version_id": self.EARLIER, "percentage": 100}]),
         )
         checks = self.checks("production-checks.json")
         self.cli_record("production", "--deployment-id", self.prod_id, receipt, checks)
-        code, receipt, _ = self.run_stage("worker-deploy")
+        with self.assertRaisesRegex(ValueError, "the account is read again"):
+            self.run_stage("worker-deploy", "unread.json")
+        # Before the deploy the Worker is at the base version, or, for a repeat, already at
+        # the approved one; anything else, or a route that has appeared, stops it.
+        in_place = [{"version_id": self.VERSION, "percentage": 100}]
+        plan = driver.runnable(
+            self.release,
+            "worker-deploy",
+            self.read_again("repeat.json", worker={"deployed": in_place}),
+        )
+        self.assertEqual(plan["worker_observed"]["worker"]["deployed"], in_place)
+        for hosting, message in (
+            (
+                self.read_again(
+                    "moved.json", worker={"deployed": [{"version_id": other, "percentage": 100}]}
+                ),
+                "at neither base_version nor the approved version",
+            ),
+            (
+                self.read_again("routed.json", worker={"routes": ["maimai.party/*"]}),
+                "does not serve production, but the zone has route",
+            ),
+            (self.read_again("old.json", observed_at=long_ago), "maximum age is 15 minutes"),
+        ):
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                self.run_stage("worker-deploy", "unread.json", hosting)
+        code, receipt, _ = self.run_stage("worker-deploy", hosting=self.read_again())
         value = tool.read(receipt)
         self.assertEqual(code, 0)
         self.assertEqual(value["argv"], self.expected_argv("worker-deploy", "catalog"))
@@ -1486,7 +1912,16 @@ class DriverGates(unittest.TestCase):
             [call["kind"] for call in self.calls()],
             ["preview", "worker-version", "production", "worker-deploy"],
         )
-        for name in ("too-early", "held", "again", "early", "unapproved", "before-pages", "twice"):
+        for name in (
+            "too-early",
+            "held",
+            "again",
+            "early",
+            "unapproved",
+            "before-pages",
+            "unread",
+            "twice",
+        ):
             self.assertFalse((self.root / (name + ".json")).exists())
         self.assertEqual(self.next_gate(), "retain")
         # Whatever the uploader left in its cache, the archiver skips it, so it cannot block.
@@ -1749,7 +2184,10 @@ class DriverGates(unittest.TestCase):
         rows = tool.inventory(root / "public")
         raw = tool.encoded(rows)
         (root / "inventory.json.gz").write_bytes(gzip.compress(raw, mtime=0))
-        tool.save(root / "preparation.json", {"inventory_sha256": tool.sha(raw)})
+        hosting = json.loads((self.root / "hosting.json").read_text("utf-8"))
+        tool.save(
+            root / "preparation.json", {"inventory_sha256": tool.sha(raw), "hosting_check": hosting}
+        )
 
     def prepare(self, kind="interface"):
         spec = dict(self.spec, kind=kind)
