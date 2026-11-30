@@ -243,12 +243,54 @@ class PublicReleaseTests(unittest.TestCase):
         self.assertEqual(plan.assets, default.assets)
         self.assertEqual(plan.manifest, default.manifest)
         plan.write_to(self.output)
-        self.assertFalse((self.output / "capacity").exists())
-        for asset in self.output.rglob("*"):
-            if asset.is_file():
-                raw = asset.read_bytes()
-                for private in (reviewed.account_id, reviewed.project, reviewed.review_sha256):
-                    self.assertNotIn(private.encode(), raw)
+        self.assert_nothing_of_the_review_is_published(self.output, reviewed)
+
+    def assert_nothing_of_the_review_is_published(self, output, reviewed):
+        self.assertFalse((output / "capacity").exists())
+        written = [asset for asset in output.rglob("*") if asset.is_file()]
+        self.assertGreater(len(written), 1)
+        for asset in written:
+            raw = asset.read_bytes()
+            for private in (reviewed.account_id, reviewed.project, reviewed.review_sha256):
+                self.assertNotIn(private.encode(), raw)
+
+    def test_the_worker_review_raises_the_limit_and_a_refusal_names_its_host(self):
+        from maimai_intelligence.publication_capacity import read_capacity_review
+        from tests.test_publication_capacity import capacity_fixture
+
+        path, digest = capacity_fixture(self.root / "capacity", worker=True)
+        reviewed = read_capacity_review(path, digest)
+        with patch("maimai_intelligence.public_release.MAX_PUBLIC_FILES", 1):
+            plan = plan_public_release(self.source, capacity=reviewed)
+        self.assertTrue(plan.summary["deployable"])
+        self.assertEqual(plan.summary["capacity"], reviewed.receipt())
+        self.assertEqual(
+            (plan.summary["capacity"]["profile"], plan.summary["capacity"]["worker"]),
+            ("workers-paid-100000", "fictional-site"),
+        )
+        self.assertNotIn("project", plan.summary["capacity"])
+        self.assertEqual(plan.assets, plan_public_release(self.source).assets)
+        plan.write_to(self.output)
+        self.assert_nothing_of_the_review_is_published(self.output, reviewed)
+        # Over a reviewed limit, the refusal names the host the review is for.
+        for worker, host in ((False, "Pages"), (True, "Workers")):
+            path, digest = capacity_fixture(self.root / ("capacity-" + host), worker=worker)
+            with patch("maimai_intelligence.public_release.PAID_FILES", 1):
+                over = plan_public_release(self.source, capacity=read_capacity_review(path, digest))
+            with self.subTest(host=host):
+                self.assertFalse(over.summary["deployable"])
+                self.assertIn(
+                    "Cloudflare " + host + " file count limit", over.summary["capacity_error"]
+                )
+                with self.assertRaisesRegex(ValueError, host + " file count limit"):
+                    over.write_to(self.root / ("over-" + host))
+                self.assertFalse((self.root / ("over-" + host)).exists())
+                # One file over the size both hosts allow is refused in the host's name too.
+                with patch("maimai_intelligence.public_release.MAX_PUBLIC_FILE_BYTES", 1):
+                    with self.assertRaisesRegex(ValueError, f"Cloudflare {host} file size limit"):
+                        plan_public_release(
+                            self.source, capacity=read_capacity_review(path, digest)
+                        )
 
     def test_previous_release_is_bound_to_exact_catalog_bytes_and_allowlisted_closure(self):
         build_public_release(self.source, self.output)

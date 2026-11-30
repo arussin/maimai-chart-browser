@@ -646,6 +646,410 @@ class Acceptance(unittest.TestCase):
                 review = read_capacity_review(written["review"], written["sha256"])
                 self.assertEqual((review.project, review.plan), ("maimai-party", "pro"))
 
+    WORKER_VERSION = "44444444-4444-4444-8444-444444444444"
+
+    UPLOAD: ClassVar = ["node", "wrangler", "versions", "upload", "--config", "worker.jsonc"]
+
+    def worker_live(
+        self,
+        name,
+        files=38_870,
+        account="0" * 31 + "1",
+        command=UPLOAD,
+        schema="maimai-data-release-1",
+        **deploy,
+    ):
+        """A live release folder as the driver leaves one after a Worker deploy, reduced to
+        the records, and the fields of them, that the Worker's capacity review reads."""
+        live = self.base / name
+        tool.save(live / "preparation.json", {"schema": schema, "files": files})
+        prepared = driver.digest(live / "preparation.json")
+        tool.save(
+            live / "driver.json",
+            {
+                "schema": driver.SCHEMA,
+                "spec": {"worker": {"name": "maimai-party-site", "account_id": account}},
+                "preparation_sha256": prepared,
+            },
+        )
+
+        def receipt(stage, observed, **more):
+            return {
+                "schema": driver.RECEIPT_SCHEMA,
+                "stage": stage,
+                "outcome": "completed",
+                "exit_code": 0,
+                "account_id": account,
+                "observed": observed,
+                "bound": {
+                    "driver.json": driver.digest(live / "driver.json"),
+                    "preparation_sha256": prepared,
+                    **{
+                        name: driver.digest(live / name)
+                        for name in driver.EARLIER_RECORDS[stage]
+                        if (live / name).exists()
+                    },
+                },
+                **more,
+            }
+
+        tool.save(
+            live / "worker-version.json",
+            {
+                "version_id": self.WORKER_VERSION,
+                "preparation_sha256": prepared,
+                "command": command,
+                "receipt": receipt(
+                    "worker-version", {"worker_version": self.WORKER_VERSION}, argv=command
+                ),
+            },
+        )
+        tool.save(
+            live / "worker-deployment.json",
+            {
+                "schema": "maimai-worker-deployment-1",
+                "worker": "maimai-party-site",
+                "version_id": self.WORKER_VERSION,
+                "released_at": (tool.now() - timedelta(days=1)).isoformat(),
+                "preparation_sha256": prepared,
+                "worker_version_sha256": driver.digest(live / "worker-version.json"),
+                "receipt": receipt(
+                    "worker-deploy",
+                    {
+                        "deployed": {"worker": "maimai-party-site", "version": self.WORKER_VERSION},
+                        "replaced": [],
+                    },
+                ),
+                **deploy,
+            },
+        )
+        return live
+
+    def worker_hosting(self, file, /, schema=2, **worker):
+        """A hosting check after the zone has left its paid plan: the Pages part no longer
+        permits a large release, and the Worker's review does not read it."""
+        path = self.base / file
+        observed = tool.now()
+        tool.save(
+            path,
+            {
+                "schema": f"maimai-hosting-check-{schema}",
+                "observed_at": observed.isoformat(),
+                "account_id": "0" * 31 + "1",
+                "project": "maimai-party",
+                "zone_plan": "Free Website",
+                "pages_wrangler_major_version": "4",
+                "production_deployment": "00000000-0000-0000-0000-000000000001",
+                "worker": {
+                    "name": "maimai-party-site",
+                    "deployed": [{"version_id": self.WORKER_VERSION, "percentage": 100}],
+                    "deployed_at": (observed - timedelta(days=1)).isoformat(),
+                    "routes": ["maimai.party/*"],
+                    **worker,
+                },
+            },
+        )
+        return path
+
+    def capacity_review(self, *arguments):
+        import runpy
+
+        script = Path(tool.__file__).with_name("write_capacity_review.py")
+        values = [str(script), *(str(argument) for argument in arguments)]
+        with patch.object(sys, "argv", values), patch.object(sys, "stdout", io.StringIO()) as out:
+            runpy.run_path(str(script), run_name="__main__")
+        return json.loads(out.getvalue())
+
+    def test_the_worker_capacity_review_rests_on_the_worker_not_on_the_zone_plan(self):
+        from maimai_intelligence.capacity_policy import WORKERS_PAID
+        from maimai_intelligence.publication_capacity import read_capacity_review
+
+        live, hosting = self.worker_live("live"), self.worker_hosting("hosting.json")
+        written = self.capacity_review(hosting, live, self.base / "review", "--worker")
+        review = read_capacity_review(written["review"], written["sha256"])
+        self.assertIs(review.profile, WORKERS_PAID)
+        self.assertEqual(
+            (review.project, review.plan, review.billing),
+            ("maimai-party-site", "workers-paid", (5, "USD", "month")),
+        )
+        self.assertEqual(review.receipt()["worker"], "maimai-party-site")
+        folder = Path(written["review"]).parent
+        self.assertEqual(
+            sorted(path.name for path in folder.iterdir()),
+            ["cost.json", "entitlement.json", "review.json", "upload.json"],
+        )
+        entitlement = tool.read(folder / "entitlement.json")
+        self.assertEqual(entitlement["hosting_check"], tool.read(hosting))
+        self.assertEqual(
+            entitlement["demonstrated"],
+            {
+                "worker": "maimai-party-site",
+                "version_id": self.WORKER_VERSION,
+                "files_in_release": 38_870,
+                "files_in_version_at_least": 38_868,
+                "meaning": entitlement["demonstrated"]["meaning"],
+            },
+        )
+        # What is carried from the owner's records, not read today, says so.
+        self.assertIn("not re-read today", entitlement["plan"]["basis"])
+        cost = tool.read(folder / "cost.json")
+        self.assertIs(cost["plan_read_from_api"], False)
+        self.assertIn("Not re-read today", cost["price_basis"])
+        self.assertEqual(tool.read(folder / "upload.json")["uploader"], self.UPLOAD)
+        # The flag may stand anywhere, and the same check is no review for Pages.
+        self.capacity_review("--worker", hosting, live, self.base / "review-again")
+        with self.assertRaisesRegex(SystemExit, "no longer permits a large release"):
+            self.capacity_review(hosting, live, self.base / "review-pages")
+        self.assertFalse((self.base / "review-pages").exists())
+        # Two fewer files than the release holds are in the version, and that count has to
+        # be above the default.
+        self.capacity_review(
+            hosting, self.worker_live("just-over", 20_003), self.base / "review-over", "--worker"
+        )
+
+    def test_the_library_and_the_tools_agree_on_what_a_worker_may_be_called(self):
+        import re
+
+        from maimai_intelligence.capacity_policy import WORKERS_PAID
+
+        script = Path(tool.__file__).with_name("write_capacity_review.py").read_text("utf-8")
+        self.assertIn('re.fullmatch(r"' + WORKERS_PAID.target_pattern + '"', script)
+        # What the script reads of a preparation receipt is what both prepare tools write.
+        from scripts import prepare_data_release as data
+
+        for module, schema in (
+            (tool, "maimai-interface-release-1"),
+            (data, "maimai-data-release-1"),
+        ):
+            source = Path(module.__file__).read_text("utf-8")
+            with self.subTest(schema=schema):
+                self.assertIn('"schema": "' + schema + '",', source)
+                self.assertIn('"files": len(rows),', source)
+                self.assertIn('"' + schema + '"', script)
+        for name in ("a", "0", "maimai-party-site", "a" * 63, "a" * 64, "", "-a", "a-", "A", "a_b"):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    site_worker.valid_name(name),
+                    re.fullmatch(WORKERS_PAID.target_pattern, name) is not None,
+                )
+
+    def test_the_worker_capacity_review_refuses_what_it_cannot_stand_on(self):
+        live, hosting = self.worker_live("live"), self.worker_hosting("hosting.json")
+        other = "55555555-5555-4555-8555-555555555555"
+        in_place = {"version_id": self.WORKER_VERSION, "percentage": 100}
+        later = (tool.now() + timedelta(minutes=5)).isoformat()
+
+        def changed(name, file, **values):
+            folder = self.worker_live(name)
+            value = {**tool.read(folder / file), **values}
+            (folder / file).unlink()
+            tool.save(folder / file, value)
+            return folder
+
+        def receipted(name, **values):
+            folder = self.worker_live(name)
+            return changed(
+                name + "-receipt",
+                "worker-deployment.json",
+                receipt={**tool.read(folder / "worker-deployment.json")["receipt"], **values},
+            )
+
+        bound = tool.read(live / "worker-deployment.json")["receipt"]["bound"]
+        self.assertEqual(bound["worker-version.json"], driver.digest(live / "worker-version.json"))
+        substituted = changed("substituted-upload", "worker-version.json", version_id=other)
+        deploy = {
+            **tool.read(substituted / "worker-deployment.json"),
+            "version_id": other,
+            "worker_version_sha256": driver.digest(substituted / "worker-version.json"),
+        }
+        (substituted / "worker-deployment.json").unlink()
+        tool.save(substituted / "worker-deployment.json", deploy)
+        without = self.worker_live("pages-only")
+        (without / "worker-deployment.json").unlink()
+        stale = self.base / "stale.json"
+        tool.save(
+            stale,
+            {
+                **tool.read(hosting),
+                "observed_at": (tool.now() - timedelta(hours=1, minutes=1)).isoformat(),
+            },
+        )
+        ahead = self.base / "ahead.json"
+        tool.save(
+            ahead,
+            {**tool.read(hosting), "observed_at": (tool.now() + timedelta(minutes=5)).isoformat()},
+        )
+        elsewhere = self.base / "elsewhere.json"
+        tool.save(elsewhere, {**tool.read(hosting), "account_id": "0" * 31 + "2"})
+        unnamed = self.base / "unnamed.json"
+        tool.save(
+            unnamed,
+            {key: value for key, value in tool.read(hosting).items() if key != "account_id"},
+        )
+        cases = (
+            (self.worker_hosting("first-form.json", schema=1), live, "reads the Worker"),
+            (stale, live, "maximum age is one hour"),
+            (ahead, live, "maximum age is one hour"),
+            (unnamed, live, "Unexpected hosting check"),
+            (self.worker_hosting("named.json", name="Maimai_Site"), live, "Unexpected hosting"),
+            (self.worker_hosting("partial.json", extra=True), live, "Unexpected hosting check"),
+            (
+                self.worker_hosting("split.json", deployed=[in_place, in_place]),
+                live,
+                "one version alone at 100%",
+            ),
+            (
+                self.worker_hosting(
+                    "half.json", deployed=[{"version_id": self.WORKER_VERSION, "percentage": 50}]
+                ),
+                live,
+                "one version alone at 100%",
+            ),
+            (
+                self.worker_hosting(
+                    "named-twice.json",
+                    deployed=[{"version_id": self.WORKER_VERSION, "percentage": 100, "id": 1}],
+                ),
+                live,
+                "one version alone at 100%",
+            ),
+            (self.worker_hosting("none.json", deployed=[]), live, "one version alone at 100%"),
+            (
+                self.worker_hosting(
+                    "unnamed-version.json", deployed=[{"version_id": None, "percentage": 100}]
+                ),
+                live,
+                "one version alone at 100%",
+            ),
+            (
+                self.worker_hosting(
+                    "short-version.json", deployed=[{"version_id": "4444", "percentage": 100}]
+                ),
+                live,
+                "one version alone at 100%",
+            ),
+            (
+                self.worker_hosting("routes.json", routes="maimai.party/*"),
+                live,
+                "Unexpected hosting check",
+            ),
+            (
+                self.worker_hosting("undeployed.json", deployed_at=None),
+                live,
+                "deployed before it was read",
+            ),
+            (
+                self.worker_hosting("unzoned.json", deployed_at="2026-11-30T10:00:00"),
+                live,
+                "deployed before it was read",
+            ),
+            (
+                self.worker_hosting("later.json", deployed_at=later),
+                live,
+                "deployed before it was read",
+            ),
+            (
+                self.worker_hosting(
+                    "moved.json", deployed=[{"version_id": other, "percentage": 100}]
+                ),
+                live,
+                "not at the version the live release folder records",
+            ),
+            (self.worker_hosting("renamed.json", name="another-site"), live, "not at the version"),
+            (hosting, without, "has no worker-deployment.json"),
+            (
+                hosting,
+                changed("other-schema", "worker-deployment.json", schema="maimai-deployment-1"),
+                "not at the version the live release folder records",
+            ),
+            (elsewhere, live, "another Worker or another account"),
+            (hosting, self.worker_live("other-account", account="0" * 32), "another account"),
+            (hosting, changed("no-spec", "driver.json", spec=None), "another Worker"),
+            (hosting, self.worker_live("at-default", 20_002), "does not demonstrate capacity"),
+            (hosting, changed("counted", "preparation.json", files=90_000), "do not agree"),
+            (hosting, changed("uploaded", "worker-version.json", command=[]), "do not agree"),
+            (hosting, changed("unversioned", "driver.json", schema="driver-0"), "do not agree"),
+            (hosting, self.worker_live("unprepared", schema="release-0"), "do not agree"),
+            # The specification edited after the commands ran: their receipts no longer bind it.
+            (hosting, changed("respecified", "driver.json", note="edited"), "as completed"),
+            (hosting, self.worker_live("unproven", receipt=None), "as completed"),
+            (hosting, receipted("interrupted", outcome="interrupted"), "as completed"),
+            (hosting, receipted("failed", exit_code=1), "as completed"),
+            (hosting, receipted("truthy", exit_code=False), "as completed"),
+            (hosting, receipted("other-stage", stage="worker-version"), "as completed"),
+            (
+                hosting,
+                receipted("first-form", schema=driver.EARLIER_RECEIPT_SCHEMA),
+                "as completed",
+            ),
+            (hosting, receipted("another", account_id="0" * 32), "as completed"),
+            (hosting, receipted("unbound", bound={}), "as completed"),
+            (hosting, receipted("unobserved", observed={}), "do not show this version"),
+            (hosting, receipted("silent", observed=None), "do not show this version"),
+            (
+                hosting,
+                receipted(
+                    "another-version",
+                    observed={"deployed": {"worker": "maimai-party-site", "version": other}},
+                ),
+                "do not show this version",
+            ),
+            (
+                hosting,
+                receipted(
+                    "another-upload",
+                    bound={**bound, "worker-version.json": "0" * 64},
+                ),
+                "do not show this version",
+            ),
+            # The version changed in the records around the receipts, which still name the
+            # version the commands really reported.
+            (
+                self.worker_hosting(
+                    "substituted.json", deployed=[{"version_id": other, "percentage": 100}]
+                ),
+                substituted,
+                "do not show this version",
+            ),
+            (hosting, self.worker_live("no-command", command=[]), "with what command"),
+            (hosting, self.worker_live("no-list", command="versions upload"), "with what command"),
+            (
+                hosting,
+                self.worker_live("pages-command", command=["node", "wrangler", "pages", "deploy"]),
+                "with what command",
+            ),
+            (hosting, self.worker_live("undated", released_at=None), "when it was deployed"),
+            (hosting, self.worker_live("unzoned", released_at="2026-12-28T10:00:00"), "when it"),
+            (hosting, self.worker_live("unparsed", released_at="yesterday"), "when it was"),
+            (hosting, self.worker_live("ahead", released_at=later), "when it was deployed"),
+            (
+                hosting,
+                changed("rebound", "worker-deployment.json", preparation_sha256="0" * 64),
+                "do not agree",
+            ),
+        )
+        for number, (check, folder, message) in enumerate(cases):
+            output = self.base / f"refused-{number}"
+            with self.subTest(message=message, number=number):
+                with self.assertRaisesRegex(SystemExit, message):
+                    self.capacity_review(check, folder, output, "--worker")
+                self.assertFalse(output.exists())
+        # A count that is not a whole number of files is no count.
+        uncounted = self.worker_live("uncounted", files="38870")
+        with self.assertRaisesRegex(SystemExit, "does not demonstrate capacity"):
+            self.capacity_review(hosting, uncounted, self.base / "refused-count", "--worker")
+        for arguments in (
+            (hosting, live),
+            (hosting, live, self.base / "twice", "--worker", "--worker"),
+            (hosting, live, self.base / "extra", "more"),
+        ):
+            with self.subTest(arguments=len(arguments)):
+                with self.assertRaisesRegex(SystemExit, "Usage"):
+                    self.capacity_review(*arguments)
+        self.capacity_review(hosting, live, self.base / "written", "--worker")
+        with self.assertRaisesRegex(SystemExit, "Refusing to overwrite"):
+            self.capacity_review(hosting, live, self.base / "written", "--worker")
+
     def test_both_forms_of_the_hosting_check_are_read_for_the_pages_part(self):
         deployment = "00000000-0000-0000-0000-000000000001"
         check = {
@@ -1513,6 +1917,45 @@ class DriverGates(unittest.TestCase):
         self.assertEqual(self.next_gate(), "retain")
         self.assertFalse((self.root / "archive.zip").exists())
 
+    def test_the_capacity_review_reads_the_records_the_driver_and_recorder_really_write(self):
+        import runpy
+
+        self.prepare_with_worker()
+        self.through("worker-deploy")
+        # The account as it reads after the deploy, read just now by the real clock, which
+        # the script uses: the approved version is in place.
+        check = {
+            **self.hosting(worker={"deployed": [{"version_id": self.VERSION, "percentage": 100}]}),
+            "observed_at": datetime.now(UTC).isoformat(),
+        }
+        path = self.root / "after-deploy.json"
+        path.write_text(json.dumps(check), "utf-8")
+        script = Path(tool.__file__).with_name("write_capacity_review.py")
+
+        def review(output, hosting=path):
+            arguments = [str(script), str(hosting), str(self.release), str(output), "--worker"]
+            with patch.object(sys, "argv", arguments), patch.object(sys, "stdout", io.StringIO()):
+                runpy.run_path(str(script), run_name="__main__")
+
+        # Every record of the folder is found and agrees, so this small release is stopped
+        # only by the last question, how many files it holds.
+        with self.assertRaisesRegex(SystemExit, "does not demonstrate capacity above the default"):
+            review(self.root / "review")
+        self.assertFalse((self.root / "review").exists())
+        # The same folder while the Worker is still at the version before this release.
+        earlier = self.root / "before-deploy.json"
+        earlier.write_text(
+            json.dumps({**self.hosting(), "observed_at": datetime.now(UTC).isoformat()}), "utf-8"
+        )
+        with self.assertRaisesRegex(SystemExit, "not at the version the live release folder"):
+            review(self.root / "review-earlier", earlier)
+        # And once the specification is edited, the receipts no longer bind it.
+        state = tool.read(self.release / "driver.json")
+        state["spec"]["release_note"] = "edited after the commands ran"
+        (self.release / "driver.json").write_text(json.dumps(state), "utf-8")
+        with self.assertRaisesRegex(SystemExit, "as completed on this account"):
+            review(self.root / "review-edited")
+
     def test_a_deploy_that_replaced_another_version_is_recorded_as_what_it_replaced(self):
         self.prepare_with_worker()
         self.through("production")
@@ -2185,8 +2628,15 @@ class DriverGates(unittest.TestCase):
         raw = tool.encoded(rows)
         (root / "inventory.json.gz").write_bytes(gzip.compress(raw, mtime=0))
         hosting = json.loads((self.root / "hosting.json").read_text("utf-8"))
+        # The fields of the real receipt that anything reads afterwards.
         tool.save(
-            root / "preparation.json", {"inventory_sha256": tool.sha(raw), "hosting_check": hosting}
+            root / "preparation.json",
+            {
+                "schema": "maimai-interface-release-1",
+                "inventory_sha256": tool.sha(raw),
+                "files": len(rows),
+                "hosting_check": hosting,
+            },
         )
 
     def prepare(self, kind="interface"):

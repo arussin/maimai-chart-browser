@@ -156,6 +156,11 @@ A changed live base requires preparing against the newer accepted browser.
 An uncertain upload leaves `publish-attempt.json` and blocks automatic retries:
 inspect hosting history and the live manifest before resolving that attempt.
 Reinvoking a successfully recorded publication returns its existing receipt.
+`publish` uploads to the Pages project only. A candidate prepared under the site
+Worker's capacity review (`--capacity-review` with a `workers-capacity-review-1`)
+is refused before anything is called; it goes through
+`scripts/prepare_data_release.py` and the release driver described in
+[Owner publication](OWNER_PUBLICATION.md).
 Rollback remains the existing Cloudflare Pages operation; no historical backfill
 is needed. After a rollback, use the restored catalog's browser as the next base.
 

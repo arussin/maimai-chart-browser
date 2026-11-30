@@ -76,7 +76,17 @@ is `scripts/run_release_command.py`, described with the release driver below. Ru
   `scripts/write_reconciliation_review.py` write the capacity review and the
   new-song reconciliation review that `update_catalog` requires. The second
   stops when a new official song might match an existing one; that decision
-  stays with a person.
+  stays with a person. The capacity review has two forms. Without a flag it
+  is the Pages project's, which rests on the zone's paid plan. With `--worker`
+  it is the site Worker's, which rests on Workers Paid and reads nothing about
+  the zone's plan or Pages: it needs the second form of the hosting check and
+  a live release folder whose recorded Worker deploy is the version the check
+  shows in place, of a release with more than 20,000 files. The folder's
+  upload and deploy receipts must show that version, completed on that
+  account, and be bound to its preparation and driver records as they are. Use the Pages
+  form while the zone is on its paid plan. The Worker's form is the one that
+  still holds after the zone leaves it, and it can be written only once a
+  release has been deployed to the Worker and recorded.
 
 The hosting check is a small JSON file with schema `maimai-hosting-check-1`,
 read from the Cloudflare API no more than an hour before preparation:
@@ -596,9 +606,31 @@ A larger composition is permitted only through the existing owner-reviewed
 capacity interface, after actual entitlement, price and the supported upload
 method are verified. `read_capacity_review(path, reviewed_sha256)` binds all three
 evidence files and rejects reviews older than 24 hours or dated in the future.
-The fixed reviewed profile permits up to 100,000 files; the per-file limit remains
-25 MiB. A numeric override cannot opt into that profile. Review evidence and
+There are two fixed reviewed profiles, each permitting up to 100,000 files:
+`pages-paid-100000` for the Pages project on a paid zone plan, and
+`workers-paid-100000` for the site Worker on Workers Paid. The review's
+schema selects the profile (`pages-capacity-review-1` or
+`workers-capacity-review-1`), and every other field must be that profile's
+own: its name, what it publishes to (`project` or `worker`), one of its plans
+and its upload method. A review that mixes the two is refused, and a release's
+receipt records the profile it was prepared under. A catalog candidate is held
+to the review its attempt was given: its receipt must name that review and no
+other, a receipt that names none is refused when one was staged with the
+candidate, and a candidate without a review may hold no more than 20,000
+files. The per-file limit remains
+25 MiB. A numeric override cannot opt into either profile. Review evidence and
 fictional test fixtures are never publication authorization.
+
+The Workers plan cannot be read through the API with the access these tools
+have. The Worker's review therefore states what was read (the account's Worker
+holds a version with more files than Workers Free allows) and labels the plan's
+name and price as carried from the owner's records. `update_catalog publish`
+uploads to Pages only and refuses a candidate prepared under the Worker's
+review; such a candidate is assembled with `scripts/prepare_data_release.py`
+and published through the release driver, as production catalog releases are.
+The two prepare tools still read the Pages part of the hosting check, so the
+Worker's review alone does not yet let a release be prepared once the zone has
+left its paid plan.
 
 Pass the returned review to `plan_release_composition` as capacity, together
 with an explicit aware `capacity_checked_at` from the caller's clock. Pass that

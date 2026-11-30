@@ -252,8 +252,9 @@ def plan_release_composition(
     Other byte changes and generated manifests belong to earlier preparation.
     Every declared runtime file must survive with exact bytes in either target.
     The default profile stays at 20,000 files. A detached reviewed authority and
-    explicit current instant select the fixed paid profile; numeric limits can
-    only tighten that selection. Assembly rechecks the same authority and clock.
+    explicit current instant select its fixed paid profile, for Pages or for the
+    Worker; numeric limits can only tighten that selection. Assembly rechecks the
+    same authority and clock.
     """
     if target not in ("candidate", "recovery"):
         raise ValueError("Expected candidate or recovery target")
@@ -312,9 +313,9 @@ def plan_release_composition(
     profile_limit = PAID_FILES if authority is not None else MAX_FILES
     max_files = profile_limit if max_files is None else max_files
     if type(max_files) is not int or not 1 <= max_files <= profile_limit:
-        raise ValueError("File capacity must stay within the reviewed Pages profile")
+        raise ValueError("File capacity must stay within the selected hosting profile")
     if type(max_file_bytes) is not int or not 1 <= max_file_bytes <= MAX_FILE_BYTES:
-        raise ValueError("Asset capacity must stay within the Pages per-file limit")
+        raise ValueError("Asset capacity must stay within the hosting per-file limit")
     if len(selections) > max_files:
         raise ValueError("Composition exceeds file capacity")
     if any(choice.expected.bytes > max_file_bytes for choice in selections.values()):

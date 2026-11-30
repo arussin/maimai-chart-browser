@@ -15,6 +15,7 @@ from uuid import uuid4
 from maimai_analyzer.dataset import SOURCE_LOCK
 
 from .artwork import MEDIA_PATH
+from .capacity_policy import DEFAULT_FILES
 from .catalog_loading import MAX_CATALOG_BYTES
 from .corpus_attempts import bind_attempt, bound_input_inventory, verify_recorded_artwork
 from .corpus_diagnostics import Diagnostics
@@ -33,7 +34,12 @@ from .lab import build_browser
 from .mai_notes import MAX_INDEX_BYTES, download_index, prepare_links
 from .metadata_policy import BUILTIN_CONTEXT, PolicyContext
 from .public_release import _read, build_public_release
-from .publication_capacity import ReviewedCapacity, read_capacity_review, stage_capacity_review
+from .publication_capacity import (
+    PAID_PROFILE_NAMES,
+    ReviewedCapacity,
+    read_capacity_review,
+    stage_capacity_review,
+)
 from .research_package import extend_package, read_package
 from .snapshots import MAX_BYTES, atomic_json, read_json
 from .source_identity import implementation_hash as implementation_hash
@@ -802,6 +808,9 @@ def verify_candidate(
     run = Path(run).resolve()
     receipt = read_json(run / "ready.json")
     policy_context.require_manifest(receipt.get("source_registrations", []))
+    release = receipt.get("release", {})
+    if not isinstance(release, dict) or not isinstance(release.get("capacity", {}), dict):
+        raise ValueError("Candidate changed or was prepared by different code; prepare it again")
     if (
         receipt.get("version") != "catalog-update-1"
         or receipt.get("status") != "ready"
@@ -814,31 +823,38 @@ def verify_candidate(
         )
     ):
         raise ValueError("Candidate changed or was prepared by different code; prepare it again")
-    if "attempt_sha256" in receipt:
-        from .corpus_attempts import verify_attempt
+    if "attempt_sha256" not in receipt:
+        # Preparation always records the attempt, and the rest is held to its inputs.
+        raise ValueError("Candidate does not bind its attempt; prepare it again")
+    from .corpus_attempts import verify_attempt
 
-        attempt = verify_attempt(
-            run, implementation(), input_locations=input_locations, policy_context=policy_context
-        )
-        values = attempt["body"]["values"]
-        has_release_inputs = (
-            "preserve_web_analytics" in values
-            or "release_date" in values
-            or "export_artwork_source" in attempt["body"]["bindings"]
-        )
-        if has_release_inputs:
-            if (
-                receipt.get("release_inputs") != _release_inputs(attempt)
-                or not (run / "release-inputs.json").is_file()
-                or read_json(run / "release-inputs.json") != receipt["release_inputs"]
-            ):
-                raise ValueError("Candidate public release inputs changed")
-        elif "release_inputs" in receipt or (run / "release-inputs.json").exists():
-            raise ValueError("Candidate public release inputs changed")
-        if receipt.get("release", {}).get("release_date") != attempt["body"]["values"].get(
-            "release_date"
+    attempt = verify_attempt(
+        run, implementation(), input_locations=input_locations, policy_context=policy_context
+    )
+    values = attempt["body"]["values"]
+    has_release_inputs = (
+        "preserve_web_analytics" in values
+        or "release_date" in values
+        or "export_artwork_source" in attempt["body"]["bindings"]
+    )
+    if has_release_inputs:
+        if (
+            receipt.get("release_inputs") != _release_inputs(attempt)
+            or not (run / "release-inputs.json").is_file()
+            or read_json(run / "release-inputs.json") != receipt["release_inputs"]
         ):
-            raise ValueError("Candidate release date differs from bound input")
+            raise ValueError("Candidate public release inputs changed")
+    elif "release_inputs" in receipt or (run / "release-inputs.json").exists():
+        raise ValueError("Candidate public release inputs changed")
+    if receipt.get("release", {}).get("release_date") != attempt["body"]["values"].get(
+        "release_date"
+    ):
+        raise ValueError("Candidate release date differs from bound input")
+    # The review the attempt was given is the one the receipt names, or neither names one.
+    if receipt.get("release", {}).get("capacity", {}).get("review_sha256") != values.get(
+        "capacity_sha256"
+    ):
+        raise ValueError("Candidate capacity review differs from bound input")
     preceding_public = published_public(run.parent.parent)
     if preceding_public is not None and preceding_public.parent != run:
         if receipt.get("previous_public", {}).get("inputs") != previous_public_identity(
@@ -866,12 +882,20 @@ def verify_candidate(
         if len(raw) != record["bytes"] or hashlib.sha256(raw).hexdigest() != record["sha256"]:
             raise ValueError("Candidate coverage inputs changed")
     capacity = receipt.get("release", {}).get("capacity", {})
-    if capacity.get("profile") == "pages-paid-100000":
+    # Either reviewed profile, Pages or the Worker: the staged review is read again and must
+    # give this receipt exactly, so a receipt cannot name one profile over the other's review.
+    if capacity.get("profile") in PAID_PROFILE_NAMES:
         verified = read_capacity_review(
             run / "capacity" / "review.json", capacity.get("review_sha256")
         )
         if verified.receipt() != capacity:
             raise ValueError("Candidate capacity review changed")
-    elif capacity and capacity != {"profile": "pages-default", "max_files": 20000}:
+    elif capacity != {"profile": "pages-default", "max_files": DEFAULT_FILES}:
+        # Preparation always records the profile, so an absent one is not the default.
         raise ValueError("Unknown candidate capacity profile")
+    elif (run / "capacity").exists():
+        # A receipt that names no review cannot stand in for one staged with the candidate.
+        raise ValueError("Candidate capacity review changed")
+    elif len(receipt["files"]) > DEFAULT_FILES:
+        raise ValueError("Candidate exceeds the default file limit without a capacity review")
     return receipt

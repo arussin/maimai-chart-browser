@@ -9,7 +9,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 from maimai_intelligence import release_assembly as assembly
-from maimai_intelligence.capacity_policy import DEFAULT_FILES, PAID_FILES, CapacityAuthority
+from maimai_intelligence.capacity_policy import (
+    DEFAULT_FILES,
+    PAGES_PAID,
+    PAID_FILES,
+    WORKERS_PAID,
+    CapacityAuthority,
+)
 from maimai_intelligence.publication_capacity import ReviewedCapacity, read_capacity_review
 from maimai_intelligence.release_composition import MAX_FILE_BYTES, ArtifactInventory, InventoryFile
 from maimai_intelligence.release_transition import Fingerprint
@@ -19,11 +25,18 @@ from tests.test_publication_capacity import capacity_fixture
 
 
 class CompositionCapacityTests(unittest.TestCase):
+    """Every test runs under the Pages review here and under the Worker's in the subclass."""
+
+    worker = False
+    profile, other = PAGES_PAID, WORKERS_PAID
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="fictional-composition-capacity-")
         self.addCleanup(temporary.cleanup)
         self.now = datetime.now(UTC)
-        self.path, self.digest = capacity_fixture(Path(temporary.name), verified_at=self.now)
+        self.path, self.digest = capacity_fixture(
+            Path(temporary.name), verified_at=self.now, worker=self.worker
+        )
         self.capacity = read_capacity_review(self.path, self.digest, now=self.now)
         self.fixture = composition_fixture.ReleaseCompositionTests()
         self.fixture.setUp()
@@ -55,6 +68,8 @@ class CompositionCapacityTests(unittest.TestCase):
         plan = self.plan()
         self.assertEqual(plan.max_files, PAID_FILES)
         self.assertEqual(plan.capacity.receipt(), self.capacity.receipt())
+        self.assertIs(plan.capacity.profile, self.profile)
+        self.assertEqual(plan.capacity.receipt()["profile"], self.profile.name)
         self.assertIs(type(plan.capacity), CapacityAuthority)
         self.assertIsNot(plan.capacity, self.capacity)
         self.assertEqual(plan, self.plan(capacity_checked_at=self.now + timedelta(seconds=1)))
@@ -66,6 +81,9 @@ class CompositionCapacityTests(unittest.TestCase):
         fixture.run_assembly(capacity=self.capacity)
         receipt = json.loads(fixture.receipt.read_bytes())
         self.assertEqual(receipt["capacity"], self.capacity.receipt())
+        self.assertEqual(receipt["capacity"]["profile"], self.profile.name)
+        self.assertIn(self.profile.target, receipt["capacity"])
+        self.assertNotIn(self.other.target, receipt["capacity"])
         self.assertEqual(receipt["plan"]["capacity"]["review_sha256"], self.digest)
         self.assertEqual(receipt["plan"]["max_files"], PAID_FILES)
         fixture.assert_inputs_unchanged()
@@ -73,9 +91,12 @@ class CompositionCapacityTests(unittest.TestCase):
     def test_default_stays_20000_and_numeric_limits_cannot_select_paid_capacity(self):
         self.assertEqual(self.fixture.plan().max_files, DEFAULT_FILES)
         for limit in (DEFAULT_FILES + 1, PAID_FILES):
-            with self.subTest(limit=limit), self.assertRaisesRegex(ValueError, "reviewed Pages"):
+            with (
+                self.subTest(limit=limit),
+                self.assertRaisesRegex(ValueError, "selected hosting profile"),
+            ):
                 self.fixture.plan(max_files=limit)
-        with self.assertRaisesRegex(ValueError, "reviewed Pages"):
+        with self.assertRaisesRegex(ValueError, "selected hosting profile"):
             self.plan(max_files=PAID_FILES + 1)
         self.assertEqual(self.plan(max_files=5).max_files, 5)
         with self.assertRaisesRegex(ValueError, "file capacity"):
@@ -122,6 +143,8 @@ class CompositionCapacityTests(unittest.TestCase):
             None,
             replace(self.capacity, review_sha256="b" * 64),
             replace(self.capacity, project="other-fictional-project"),
+            # The same review's fields under the other host's plan: the other profile.
+            replace(self.capacity, plan=self.other.plans[0]),
             replace(self.capacity, account_id="b" * 32),
             replace(self.capacity, billing=(1, "EUR", "year")),
             replace(self.capacity, evidence=(("cost", "b" * 64), *self.capacity.evidence[1:])),
@@ -172,7 +195,10 @@ class CompositionCapacityTests(unittest.TestCase):
         for values in (
             {"account_id": "unknown"},
             {"project": "../production"},
+            {"project": None},
             {"plan": []},
+            {"plan": "free"},
+            {"plan": None},
             {"verified_at": None},
             {"review_sha256": "missing"},
             {"billing": []},
@@ -190,3 +216,27 @@ class CompositionCapacityTests(unittest.TestCase):
         ):
             with self.subTest(values=values), self.assertRaises(ValueError):
                 replace(self.capacity, **values)
+
+    def test_the_plan_selects_the_profile_and_its_names(self):
+        self.assertIs(self.capacity.profile, self.profile)
+        for plan in self.profile.plans:
+            self.assertIs(replace(self.capacity, plan=plan).profile, self.profile)
+        other = replace(self.capacity, plan=self.other.plans[0])
+        self.assertIs(other.profile, self.other)
+        self.assertEqual(other.receipt()[self.other.target], self.capacity.project)
+        self.assertEqual(other.receipt()["upload_method"], self.other.upload_method)
+        self.assertNotEqual(other, self.capacity)
+        # A name only Pages allows cannot be carried under the Worker's plan.
+        pages = replace(self.capacity, plan="pro", project="trailing-")
+        self.assertIs(pages.profile, PAGES_PAID)
+        with self.assertRaises(ValueError):
+            replace(pages, plan="workers-paid")
+        # And one only a Worker may have cannot be carried under a zone plan.
+        worker = replace(self.capacity, plan="workers-paid", project="a" * 63)
+        with self.assertRaises(ValueError):
+            replace(worker, plan="enterprise")
+
+
+class WorkerCompositionCapacityTests(CompositionCapacityTests):
+    worker = True
+    profile, other = WORKERS_PAID, PAGES_PAID
