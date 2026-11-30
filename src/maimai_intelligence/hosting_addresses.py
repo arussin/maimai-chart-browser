@@ -187,6 +187,41 @@ def compose_redirects(rest: str, generated: Iterable[str] | None) -> str:
     return "\n".join((ALIAS_BLOCK_START, *block, ALIAS_BLOCK_END)) + "\n" + rest
 
 
+def _require_rule_host(host: str) -> None:
+    # http.host is lower case and carries no port, so anything else would never match.
+    if not re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+", host):
+        raise ValueError("Invalid host for zone rules")
+
+
+@dataclass(frozen=True)
+class ZoneHeaderRule:
+    """One response-header rule for the zone: a header set on the answers that match."""
+
+    ref: str
+    description: str
+    expression: str
+    header: str
+    value: str
+
+
+def missing_address_header_rule(host: str) -> ZoneHeaderRule:
+    """The rule that keeps a missing address from being stored by a browser.
+
+    A Worker with static assets gives a missing address the cache lifetime of its folder, so
+    a file asked for before it is published answers 404 with a one-year lifetime, and that
+    browser keeps the 404 after the file exists. Pages answers ``no-store``. This rule gives
+    every 404 on the hostname ``no-store``, whichever part of the site answered it.
+    """
+    _require_rule_host(host)
+    return ZoneHeaderRule(
+        "missing_address_no_store",
+        "A missing address is never stored",
+        f'(http.host eq "{host}" and http.response.code eq 404)',
+        "Cache-Control",
+        "no-store",
+    )
+
+
 @dataclass(frozen=True)
 class ZoneRedirectRule:
     """One single-redirect rule for the zone, in Cloudflare's rules language."""
@@ -206,9 +241,7 @@ def zone_redirect_rules(host: str, routes: PublicRouteModel) -> tuple[ZoneRedire
     that other methods keep the static host's own answer. The rules rely on two facts the
     release checks hold: a published slug never contains a dot, and is never ``index``.
     """
-    # http.host is lower case and carries no port, so anything else would never match.
-    if not re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+", host):
-        raise ValueError("Invalid host for zone rules")
+    _require_rule_host(host)
     path = "http.request.uri.path"
     folders = " or ".join(
         f'starts_with({path}, "/{locale}/{kind}/")'

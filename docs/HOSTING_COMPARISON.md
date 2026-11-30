@@ -32,7 +32,9 @@ Everything comes from the release's own files, never from a hand-kept list.
 - **Zone redirect rules** for the song and version pages, which are too many for one line
   each: four rules that answer 308 for `GET` and `HEAD` only, scoped to one hostname. They
   rely on two facts the release holds: a slug never contains a dot and is never `index`
-  (`route_model.valid_permalink_slug` refuses it).
+  (`route_model.valid_permalink_slug` refuses it). The requests that add them to the zone,
+  and the check of what the zone then holds, are in
+  [The cutover's zone changes](HOSTING_CUTOVER.md).
 - **Response headers**: what `_headers` gives each request path. Every matching rule
   applies in file order, and two rules setting one header send it twice, as production
   does. A rule written as a full address applies on that hostname only; `check` applies

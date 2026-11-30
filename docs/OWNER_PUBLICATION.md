@@ -239,8 +239,9 @@ routes to whatever its file says. The version that first deploy created is the
 release's `public` folder as its assets, `auto-trailing-slash` and `404-page`
 handling, no `workers.dev` address, version addresses on, and no route.
 Versions never touch routes; the production route is added and removed by its
-own recorded action, never by a release. The file is bound like the rest of the
-release: a changed copy is refused.
+own recorded action, never by a release
+([The cutover's zone changes](HOSTING_CUTOVER.md)). The file is bound like the
+rest of the release: a changed copy is refused.
 
 Pages stays first at every step, so the fallback is never behind the Worker:
 
