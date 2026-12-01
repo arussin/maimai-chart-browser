@@ -302,9 +302,13 @@ The bridge refuses them itself as well.
 The staging site is a **complete** reviewed site folder, assembled outside source
 with the separate staging browser manifest when generating HTML and immutable
 resource references. Do not copy only the new chunks over existing HTML, and keep
-receipts outside the folder. It is uploaded as a version of the staging site Worker
-with the configuration `scripts/site_worker.py` writes, the same one production
-uses: files only, no code, so the folder may hold no `_worker.js` or `_routes.json`.
+receipts outside the folder. `scripts/prepare_staging_site.py` assembles it from a
+release folder and the staging browser build (see `docs/OWNER_PUBLICATION.md`):
+the same pages and data, generated with the staging browser, with no Web Analytics
+allowance and with `X-Robots-Tag: noindex` on every file. It is uploaded as a
+version of the staging site Worker with the configuration that tool writes beside
+the folder, which is the one `scripts/site_worker.py` gives production too:
+files only, no code, so the folder may hold no `_worker.js` or `_routes.json`.
 The bridge is a separate Worker and is never part of a site folder or a production
 artifact.
 

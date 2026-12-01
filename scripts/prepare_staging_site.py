@@ -1,0 +1,431 @@
+"""Assemble the complete staging site: a release's pages and data with the staging browser.
+
+Staging is a site Worker of its own, ``maimai-party-site-staging``, behind Access. What it
+serves is what an interface release from this source would publish, with three differences:
+
+* the browser files are the staging build (``node build.mjs --staging-output``), whose
+  usage counts go to the staging collector through ``https://staging.maimai.party/__usage``;
+* the pages carry no allowance for Cloudflare Web Analytics, which the library refuses a
+  staging browser;
+* every file is answered with ``X-Robots-Tag: noindex``, on every address the site has.
+
+The pages are generated with the staging browser from the start. Nothing is patched over
+production HTML: each page names its browser entry and the files it preloads, so a page
+made for one browser cannot be turned into a page for the other afterwards.
+
+This follows ``prepare_interface_release.prepare`` step for step and uses its functions,
+so the staging site is assembled over a previous release in the same way and keeps every
+path that release has. It leaves out the hosting check and the live manifest: a staging
+site is not built on what production serves this minute, and nothing here reads the
+account or the network. The base may be a production release or an earlier staging site.
+A production release cannot be built on a staging site: ``baseline`` refuses that.
+
+It also writes the Worker configuration for this folder, naming the staging Worker and no
+other. It never uploads, deploys or changes an account, and it removes nothing outside the
+folder it creates. It refuses to write into an existing folder. Run with ``-B`` and
+``PYTHONPATH=<repo>/src;<repo>``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import gzip
+import json
+import shutil
+from pathlib import Path
+
+from scripts import prepare_interface_release as tool
+from scripts import site_worker
+from scripts.prepare_interface_release import (
+    DATA,
+    FREE_RESERVE,
+    MAX_FILE,
+    PAID_FILES,
+    STAGING_BROWSER_RECEIPT,
+    checked,
+    encoded,
+    fingerprint,
+    raw_file,
+    read,
+    require,
+    save,
+    sha,
+)
+
+SCHEMA = "maimai-staging-site-1"
+STAGING_ORIGIN = "https://staging.maimai.party"
+STAGING_WORKER = "maimai-party-site-staging"
+NOINDEX = "  X-Robots-Tag: noindex"
+# Kept as lines of the receipt, so that whoever reads it knows what this folder is not.
+DIFFERENCES = (
+    "browser files from the staging build; usage counts go to the staging collector",
+    "no allowance for Cloudflare Web Analytics in any page",
+    "X-Robots-Tag: noindex on every file",
+)
+
+
+def require_own_library():
+    """The library that generates the pages is the one in the source being built."""
+    import maimai_intelligence.public_release as library
+
+    require(
+        Path(library.__file__).resolve()
+        == tool.SOURCE / "src/maimai_intelligence/public_release.py",
+        "The library in use is not the one in the source being built",
+    )
+
+
+def staging_browser(folder):
+    """The staging build, verified: every file against its manifest, the build's own
+    receipt against this source's packaged production graph, and nothing else in the
+    folder. Returns the graph, its files by published name, and the receipt's bytes."""
+    from maimai_intelligence.browser_bundle import browser_assets, read_browser_assets
+
+    names = tool.files(checked(folder))
+
+    def reader(name, limit):
+        require(name in names, "The staging build lacks a file its manifest names: " + name)
+        return raw_file(names[name], limit)
+
+    graph, assets = read_browser_assets(reader)
+    require(
+        set(names) == set(assets) | {STAGING_BROWSER_RECEIPT},
+        "The staging build folder holds something other than its graph and its receipt",
+    )
+    packaged = browser_assets()[1]["browser-assets.json"]
+    receipt = raw_file(names[STAGING_BROWSER_RECEIPT], 64 * 1024)
+    require(
+        json.loads(receipt.decode("utf-8"))
+        == {
+            "schema_version": "maimai-staging-browser-1",
+            "usage_origin": STAGING_ORIGIN,
+            "production_manifest_sha256": sha(packaged),
+            "staging_manifest_sha256": sha(assets["browser-assets.json"]),
+            "usage_adapter": "web/src/usage-staging.ts",
+            "public_request_credentials": "same-origin",
+            "offline_request_credentials": "omit",
+            "shared_entry": "web/src/browser-entry.ts",
+        },
+        "The staging build's receipt is not the one a staging build of this source writes",
+    )
+    # The receipt is the build's own word. These two are read from the bytes themselves.
+    require(
+        graph["entries"]["hosted"] not in browser_assets()[0]["assets"],
+        "The staging build's entry is the packaged production entry",
+    )
+    require(
+        any(
+            STAGING_ORIGIN.encode() in body
+            for name, body in assets.items()
+            if name.startswith("browser/")
+        ),
+        "No file of the staging build names the staging origin",
+    )
+    return graph, assets, receipt
+
+
+def overlay_staging_browser(planner, assets, receipt):
+    """Put the staging build where the refresh has just written the packaged production
+    graph, in this run's own copy of the planner input. The receipt stays beside it: the
+    library refuses a planner that holds it the Web Analytics allowance, and the planner
+    never publishes it."""
+    from maimai_intelligence.browser_bundle import read_browser_assets
+
+    for name, path in tool.files(planner / "browser").items():
+        if "browser/" + name not in assets:
+            path.unlink()
+    for name, body in assets.items():
+        target = checked(planner / name)
+        require(target.is_relative_to(planner), "Staging browser path escaped the planner")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(body)
+    (planner / STAGING_BROWSER_RECEIPT).write_bytes(receipt)
+    written = read_browser_assets(lambda name, limit: raw_file(planner / name, limit))[1]
+    require(
+        written == assets
+        and {"browser/" + name for name in tool.files(planner / "browser")}
+        == {name for name in assets if name.startswith("browser/")},
+        "The planner does not hold exactly the staging build",
+    )
+
+
+def noindex_everywhere(raw):
+    """The planner's ``_headers`` with ``X-Robots-Tag: noindex`` in its one rule for every
+    path. A rule by path covers every address the staging Worker has, its version
+    addresses included, so no address of a staging site can be indexed if Access is ever
+    wrong. The planner's own file, and so production's, is not touched."""
+    lines = raw.decode("utf-8").split("\n")
+    rules = [index for index, line in enumerate(lines) if line == "/*"]
+    require(len(rules) == 1, "Expected one rule for every path in _headers")
+    at = rules[0] + 1
+    for line in lines[at:]:
+        if not line.startswith(" "):
+            break
+        require(
+            not line.strip().lower().startswith("x-robots-tag"),
+            "The rule for every path already sets X-Robots-Tag",
+        )
+    lines.insert(at, NOINDEX)
+    return "\n".join(lines).encode()
+
+
+def prepare(args):
+    from maimai_intelligence import public_release
+    from maimai_intelligence.catalog_document import decode_catalog_document
+    from maimai_intelligence.release_composition import inventory_from_records
+    from maimai_intelligence.sitemap_dates import validate_release_date
+
+    validate_release_date(args.release_date)
+    require(
+        site_worker.valid_compatibility_date(args.compatibility_date),
+        "Invalid Worker compatibility date",
+    )
+    base, release = checked(args.base_release), checked(args.release)
+    require(
+        not release.exists(), "Release folder already exists; never overwrite or retry in place"
+    )
+    require(release.parent.is_dir(), "Release parent folder is missing")
+    tool.bind_source(args.expected_commit)
+    require_own_library()
+    prior, prior_inventory_sha, manifest = tool.baseline(base, staging=True)
+    graph, browser, browser_receipt = staging_browser(args.staging_browser)
+    planner_rows = tool.inventory(base / "planner-input")
+    total_prior = sum(row["bytes"] for row in prior.values())
+    require(
+        shutil.disk_usage(release.parent).free >= FREE_RESERVE + 2 * total_prior,
+        "Not enough free disk space",
+    )
+    refresh = tool.planner_refresh_preflight(
+        base / "planner-input",
+        args.base_commit,
+        allow_invitation_change=args.allow_invitation_change,
+    )
+    input_manifest = read(base / "planner-input" / "manifest.json")
+    require(
+        input_manifest["schema_version"] == "1.0.0"
+        and input_manifest["default"] == manifest["default"]
+        and len(input_manifest["releases"]) == 1
+        and input_manifest["releases"][0]["version"] == manifest["default"],
+        "Unexpected retained planner catalog",
+    )
+    version = manifest["default"]
+    require(
+        len({entry["version"] for entry in manifest["releases"]}) == len(manifest["releases"]),
+        "Duplicate production catalog",
+    )
+    public_entry = next(entry for entry in manifest["releases"] if entry["version"] == version)
+    raw, integration = public_release.read_public_catalog_inputs(base / "public", public_entry)
+    document = decode_catalog_document(input_manifest["releases"][0], raw, integration)
+    require(not release.exists(), "Release folder appeared during preflight")
+    release.mkdir()
+    planner = release / "planner-input"
+    shutil.copytree(base / "planner-input", planner)
+    tool.verify(planner, planner_rows)
+    tool.refresh_planner(planner, refresh)
+    overlay_staging_browser(planner, browser, browser_receipt)
+    plan = public_release.plan_public_release(
+        planner,
+        permalinks=base / "public" / "permalinks.json",
+        prepared_catalogs={version: document},
+        release_date=args.release_date,
+    )
+    for name, body in plan.assets.items():
+        if name.startswith(DATA):
+            require(
+                fingerprint(body) == prior.get(name),
+                "Unexpected catalog/thumbnail change: " + name,
+            )
+    planned_entry = public_release._plain(plan.manifest)["releases"][0]
+    require(
+        {k: v for k, v in planned_entry.items() if k != "song_catalog_indexes"}
+        == {k: v for k, v in public_entry.items() if k != "song_catalog_indexes"},
+        "Default catalog references changed",
+    )
+    require(
+        all(
+            row in public_entry.get("song_catalog_indexes", [])
+            for row in planned_entry.get("song_catalog_indexes", [])
+        ),
+        "New catalog index was not approved",
+    )
+    pending = tool.seal_production_resources(plan, manifest)
+    pending["manifest.json"] = raw_file(base / "public" / "manifest.json")
+    tool.finalize_sitemap_dates(pending, plan.assets, base / "public", args.release_date)
+    redirects = tool.release_redirects(
+        pending.get("_redirects"),
+        raw_file(base / "public" / "_redirects") if "_redirects" in prior else None,
+        prior.keys() | pending.keys(),
+        add=args.allow_redirects_change,
+        kept_may_change=False,
+    )
+    if redirects is not None:
+        pending["_redirects"] = redirects
+    pending["_headers"] = noindex_everywhere(pending["_headers"])
+    # What makes this a staging site, read back from what will be written.
+    entry = graph["entries"]["hosted"]
+    require(
+        pending["browser-assets.json"] == browser["browser-assets.json"]
+        and json.loads(pending["browser-resources.json"])["entry"]["path"] == entry
+        and entry.encode() in pending["index.html"],
+        "The site is not bound to the staging browser",
+    )
+    require(
+        not any(
+            b"cloudflareinsights" in body
+            for name, body in pending.items()
+            if name.endswith((".html", ".txt"))
+        ),
+        "A staging page allows Cloudflare Web Analytics",
+    )
+    metadata = tool.metadata_changes(
+        pending,
+        prior,
+        base / "public",
+        # Staging's _headers always differs from production's by the one line above.
+        allow_headers_change=True,
+        release_date=args.release_date,
+        allow_redirects_change=args.allow_redirects_change,
+    )
+    delta = {name: body for name, body in pending.items() if fingerprint(body) != prior.get(name)}
+    rows = {**prior, **{name: fingerprint(body) for name, body in delta.items()}}
+    inventory_from_records(rows)  # Strict path, case-alias, hash and directory validation.
+    require(prior.keys() <= rows.keys(), "A path of the base release would disappear")
+    require(rows["manifest.json"] == prior["manifest.json"], "The catalog manifest would change")
+    require(STAGING_BROWSER_RECEIPT not in rows, "The staging build's receipt would be published")
+    require(max(row["bytes"] for row in rows.values()) <= MAX_FILE, "Per-file limit exceeded")
+    require(len(rows) <= PAID_FILES, "File limit exceeded")
+    tool.require_publishable(rows)
+    tool.bind_source(args.expected_commit)
+    tool.materialize(release / "public", rows, delta, base / "public")
+    tool.verify(release / "public", rows)
+    inventory_raw = encoded(rows)
+    with (release / "inventory.json.gz").open("xb") as stream:
+        stream.write(gzip.compress(inventory_raw, mtime=0))
+    configuration = site_worker.configuration(
+        STAGING_WORKER, args.compatibility_date, release / "public"
+    )
+    with (release / "worker.jsonc").open("x", encoding="utf-8", newline="\n") as stream:
+        stream.write(configuration)
+    added = sorted(name for name in delta if name not in prior)
+    changed = sorted(name for name in delta if name in prior)
+
+    def page(name):
+        return name.endswith(".html") and "/" in name
+
+    def counts(names):
+        return {kind: len(found) for kind, found in tool.files_by_kind(names).items()}
+
+    receipt = {
+        "schema": SCHEMA,
+        "status": "complete_verified_not_deployed",
+        "published": False,
+        "worker": STAGING_WORKER,
+        "differs_from_a_production_release_in": list(DIFFERENCES),
+        "root": str(release / "public"),
+        "source": str(tool.SOURCE),
+        "source_commit": args.expected_commit,
+        "script_sha256": sha(raw_file(__file__)),
+        "base_release": str(base),
+        "base_commit": args.base_commit,
+        "base_inventory_sha256": prior_inventory_sha,
+        "base_is_a_staging_site": (base / "planner-input" / STAGING_BROWSER_RECEIPT).exists(),
+        "staging_browser": {
+            "receipt": json.loads(browser_receipt.decode("utf-8")),
+            "receipt_sha256": sha(browser_receipt),
+            "entry": entry,
+            "files": sum(1 for name in browser if name.startswith("browser/")),
+        },
+        "worker_configuration_sha256": sha(configuration.encode("utf-8")),
+        "inventory_sha256": sha(inventory_raw),
+        "files": len(rows),
+        "bytes": sum(row["bytes"] for row in rows.values()),
+        "changed_files": len(changed),
+        "added_files": len(added),
+        "removed_files": 0,
+        "changed_pages": sum(1 for name in changed if page(name)),
+        "added_pages": sum(1 for name in added if page(name)),
+        "changed_other": [name for name in changed if not page(name)],
+        "added_other": [name for name in added if not page(name)],
+        "changed_by_kind": counts(changed),
+        "added_by_kind": counts(added),
+        "metadata_changes": metadata,
+        "all_base_paths_retained": True,
+        "catalog_manifest_unchanged": True,
+        "limits": {
+            "files": PAID_FILES,
+            "file_bytes": MAX_FILE,
+            "largest_file_bytes": max(row["bytes"] for row in rows.values()),
+            "headroom": tool.headroom(rows),
+        },
+        "planner_refresh": refresh["receipt"],
+        "generated_plan_summary": public_release._plain(plan.summary),
+        "remaining_gates": [
+            "Adam's word before it is uploaded to the staging Worker",
+            "never uploaded to any other Worker or to Pages",
+        ],
+    }
+    save(release / "preparation.json", receipt)
+    shown = {
+        key: receipt[key]
+        for key in (
+            "status",
+            "worker",
+            "files",
+            "bytes",
+            "changed_files",
+            "added_files",
+            "changed_pages",
+            "added_pages",
+            "changed_other",
+            "added_other",
+            "inventory_sha256",
+        )
+    }
+    print(json.dumps({**shown, "warnings": receipt["limits"]["headroom"]["warnings"]}, indent=1))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n", 1)[0])
+    parser.add_argument(
+        "--source", type=Path, required=True, help="Clean checkout of the commit being built"
+    )
+    parser.add_argument("--expected-commit", required=True)
+    parser.add_argument(
+        "--base-release",
+        type=Path,
+        required=True,
+        help="A release folder (public, planner-input, inventory): production or staging",
+    )
+    parser.add_argument(
+        "--base-commit", required=True, help="Commit the base release was built from"
+    )
+    parser.add_argument(
+        "--staging-browser",
+        type=Path,
+        required=True,
+        help="The folder node build.mjs --staging-output wrote, from this same source",
+    )
+    parser.add_argument("--release", type=Path, required=True, help="Fresh folder for this site")
+    parser.add_argument(
+        "--compatibility-date",
+        required=True,
+        help="The staging Worker's compatibility date, for its configuration",
+    )
+    parser.add_argument("--allow-invitation-change", action="store_true")
+    parser.add_argument(
+        "--allow-redirects-change",
+        action="store_true",
+        help="As for an interface release: permits a _redirects diff, and adds the generated "
+        "block of alternative page addresses where the base has none. Staging only",
+    )
+    parser.add_argument(
+        "--release-date", help="Explicit YYYY-MM-DD; required whenever any sitemap changes"
+    )
+    parser.add_argument("--git", default="git")
+    args = parser.parse_args()
+    tool.GIT, tool.SOURCE = args.git, checked(args.source)
+    prepare(args)
+
+
+if __name__ == "__main__":
+    main()

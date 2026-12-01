@@ -108,6 +108,43 @@ folder beginning with a dot other than a `.well-known` folder at the top
 itself). Nor may it hold `_worker.js` or `_routes.json` at the top, which
 Pages would run or obey and a Worker would publish as files.
 
+`scripts/prepare_staging_site.py` assembles the complete site for the staging
+Worker, `maimai-party-site-staging`. It is not a release tool and nothing it
+writes is ever published to production. It follows
+`prepare_interface_release.py` step for step, over a release folder, and keeps
+every path that folder has; the base may be a production release or an
+earlier staging site. It reads no hosting check and nothing from the network.
+The site differs from a release of the same source in three things:
+
+- the browser files are the staging build, from `node build.mjs
+  --staging-output` in a prepared `web` workspace of the same source (see
+  `usage-worker/README.md`). Every page is generated with it, since each
+  page names its browser entry; no page is edited afterwards. The build's
+  folder must hold the graph and its receipt and nothing else, the receipt
+  must be the one a staging build of this source writes, and the bytes
+  themselves must differ from the packaged entry and name the staging
+  origin;
+- no page allows Cloudflare Web Analytics;
+- `_headers` answers every file with `X-Robots-Tag: noindex`, in its rule for
+  every path, so the hostname and the Worker's version addresses are all
+  covered.
+
+```powershell
+python -B -m scripts.prepare_staging_site --source SOURCE --expected-commit COMMIT --base-release RELEASE --base-commit BASE_COMMIT --staging-browser STAGING_BUILD --release NEW_FOLDER --compatibility-date DATE --release-date YYYY-MM-DD
+```
+
+It writes `public`, `planner-input` (with the staging build's receipt, which
+marks the folder), `inventory.json.gz`, `preparation.json` (schema
+`maimai-staging-site-1`) and `worker.jsonc`, the configuration
+`scripts/site_worker.py` gives every site Worker, naming the staging Worker
+and this folder. `--allow-redirects-change` and `--allow-invitation-change`
+mean what they mean for an interface release, for the staging site only.
+Uploading the folder is a change to the account and is not this tool's.
+
+A production release cannot be built on a staging site: both prepare tools
+refuse a base whose `planner-input` holds the staging build's receipt, and
+the library refuses such a planner the Web Analytics allowance.
+
 After preparation, upload `public` as a preview with the reviewed Wrangler,
 check it, and publish to production only with the owner's approval. Record the
 deployment in `deployment.json` beside `preparation.json`.
