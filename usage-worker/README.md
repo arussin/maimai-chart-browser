@@ -241,10 +241,15 @@ From the disposable prepared `web` workspace, run:
 
 The destination parent must exist; the destination itself must be new and outside
 source. This emits the same hosted/offline entry graph. The hosted staging plugin
-selects the fixed usage origin and changes only the two maintained public-file and
-usage transport literals from `omit` to `same-origin`. Each replacement is bound
-to its exact module path and refuses a missing or duplicated literal. No private
-import or payment transport is changed. Production and offline compiler inputs
+selects the fixed usage origin and changes only the maintained literals of the
+requests for the site's own files and usage path from `omit` to `same-origin`: the
+public-file reader, the usage transport and the image export's artwork request.
+Without the third, an export on staging loses any artwork the browser has not
+already cached and still reports the image ready. Each replacement is bound to its
+exact module path and refuses a missing or duplicated literal. No private import or
+payment transport is changed: `web/staging-profile.mjs` names every other source
+that sends a request without credentials and why staging leaves it so, and a test
+fails when a source is in neither list. Production and offline compiler inputs
 remain unchanged; `node build.mjs --check` must still match every packaged byte. `staging-build.json` binds its manifest to the packaged
 production manifest and records the fixed staging origin. It also lists, each with
 its SHA-256, the files of the checkout the build was made from: the build's own
@@ -288,8 +293,8 @@ Access must protect the staging hostname, every version address of the staging s
 Worker, every static asset and `/__usage`. There is no collector bypass policy.
 The Access application for the hostname must exist before the hostname has a DNS
 record or a route: deploying the bridge creates its route at once. The browser
-lets its normal same-origin cookie mechanism authenticate public-data and usage
-requests; application code never reads cookies. Existing production/offline
+lets its normal same-origin cookie mechanism authenticate public-data, image-export
+artwork and usage requests; application code never reads cookies. Existing production/offline
 requests still omit credentials. The bridge reconstructs a fresh streaming request
 with only Content-Type, Origin, DNT and Sec-GPC. Cookies, authorization, Access JWTs,
 identity headers, referrers and incoming `cf` metadata are not copied. The edge can

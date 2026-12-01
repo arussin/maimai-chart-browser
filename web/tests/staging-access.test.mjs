@@ -1,7 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
+import { readFile, readdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { moduleSource, evaluateModule } from './module.mjs';
+import { STAGING_SAME_ORIGIN_SOURCES, STAGING_UNCHANGED_SOURCES } from '../staging-profile.mjs';
 
 const origin = 'https://staging.maimai.party';
 for (const staging of [false, true]) {
@@ -40,6 +44,44 @@ for (const staging of [false, true]) {
       await assert.rejects(reader.verified({ ...ref, sha256: '0'.repeat(64) }), /integrity/);
   });
 }
+
+for (const staging of [false, true]) {
+  test(`export artwork request ${staging ? 'staging' : 'production'} credentials are an erased build literal`, async () => {
+    // Behind the access gate a request without the session is redirected, which this
+    // request refuses: the image then loses every piece of artwork not already cached.
+    const source = await moduleSource('views/score-export-canvas', { staging });
+    const policies = [...source.matchAll(/credentials:"([a-z-]+)",mode:"same-origin"/g)].map(
+      (match) => match[1],
+    );
+    assert.deepEqual(policies, [staging ? 'same-origin' : 'omit']);
+    assert.equal(source.includes('credentials:"omit"'), !staging);
+    assert.ok(source.includes('redirect:"error"'));
+  });
+}
+
+test('every request sent without credentials is classified for staging', async () => {
+  // Any quoted `omit` counts, whatever it is the value of, so that a policy held in a
+  // variable or passed through a helper is seen as well as one written in the request.
+  const sources = fileURLToPath(new URL('../src/', import.meta.url));
+  const found = {};
+  for (const name of await readdir(sources, { recursive: true })) {
+    if (!name.endsWith('.ts')) continue;
+    const count = (await readFile(join(sources, name), 'utf8')).match(/['"`]omit['"`]/g)?.length;
+    if (count) found['src/' + name.replaceAll('\\', '/')] = count;
+  }
+  const classified = Object.fromEntries([
+    ...STAGING_SAME_ORIGIN_SOURCES.map((path) => [path, 1]),
+    ...Object.entries(STAGING_UNCHANGED_SOURCES).map(([path, { requests }]) => [path, requests]),
+  ]);
+  assert.equal(
+    Object.keys(classified).length,
+    STAGING_SAME_ORIGIN_SOURCES.length + Object.keys(STAGING_UNCHANGED_SOURCES).length,
+    'a source is in one list only',
+  );
+  assert.deepEqual(found, classified);
+  for (const [path, { why }] of Object.entries(STAGING_UNCHANGED_SOURCES))
+    assert.ok(why.trim().length > 10, path);
+});
 
 test('staging usage passes a cookie-required transport without reading authentication or private data', async () => {
   const source = await moduleSource('usage-staging', { staging: true });

@@ -28,6 +28,7 @@ NAMES_ORIGIN = b'\n//"' + ORIGIN.encode() + b'"\n'
 # A page the base holds and the source no longer generates.
 RETIRED = "en/songs/retired-fixture-song/index.html"
 LOCALES = ("en", "ja", "ko", "zh-hans", "id")
+RENDERER = "browser/score-export-canvas-"
 # The class below replaces this check while it assembles; one test runs the real one.
 REQUIRE_OWN_LIBRARY = staging.require_own_library
 
@@ -42,8 +43,7 @@ def committed(*args):
 def made_from(*more):
     """The files of this checkout a staging build says it was made from."""
     return {
-        name: tool.sha((REPO / name).read_bytes())
-        for name in (*staging.REQUIRED_INPUTS, "web/src/usage-client.ts", *more)
+        name: tool.sha((REPO / name).read_bytes()) for name in (*staging.REQUIRED_INPUTS, *more)
     }
 
 
@@ -65,17 +65,22 @@ def staging_build(
     folder, *, tag="STAGING1", entry_gains=NAMES_ORIGIN, preload_gains=b"\n//\n", change=None
 ):
     """A folder shaped like ``node build.mjs --staging-output``: the packaged graph with
-    another hosted entry and another first preload, as the real build's are. Python never
-    runs the browser, so their bytes only have to differ, and the entry to name the
-    staging origin. Returns the names it gave and the packaged names they stand for."""
+    another hosted entry, another first preload and another image export renderer, as the
+    real build's are. The renderer is neither an entry nor a preload: the browser asks for
+    it only when an image is made. Python never runs the browser, so their bytes only have
+    to differ, and the entry to name the staging origin. Returns the names it gave and the
+    packaged names they stand for."""
     graph, assets = browser_assets()
     graph = json.loads(json.dumps(graph))
     written = {name: raw for name, raw in assets.items() if name != "browser-assets.json"}
     old_entry, old_preload = graph["entries"]["hosted"], graph["preloads"][0]
+    (old_lazy,) = (name for name in graph["assets"] if name.startswith(RENDERER))
     entry, preload = f"browser/browser-entry-{tag}.js", f"browser/application-{tag}.js"
+    lazy = f"{RENDERER}{tag}.js"
     for old, new, gains in (
         (old_entry, entry, entry_gains),
         (old_preload, preload, preload_gains),
+        (old_lazy, lazy, b"\n//\n"),
     ):
         written[new] = written.pop(old) + gains
         del graph["assets"][old]
@@ -91,13 +96,14 @@ def staging_build(
         path = folder / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(raw)
-    return SimpleNames(entry, preload, old_entry, old_preload)
+    return SimpleNames(entry, preload, lazy, old_entry, old_preload, old_lazy)
 
 
 class SimpleNames:
-    def __init__(self, entry, preload, production_entry, production_preload):
-        self.entry, self.preload = entry, preload
+    def __init__(self, entry, preload, lazy, production_entry, production_preload, production_lazy):
+        self.entry, self.preload, self.lazy = entry, preload, lazy
         self.production_entry, self.production_preload = production_entry, production_preload
+        self.production_lazy = production_lazy
 
 
 def record_inventory(release):
@@ -224,6 +230,24 @@ class StagingSite(unittest.TestCase):
             {"browser/" + name for name in tool.files(self.site / "planner-input" / "browser")},
             {name for name in tool.files(self.build) if name.startswith("browser/")},
         )
+
+    def test_a_part_the_browser_asks_for_later_is_the_staging_build_s_too(self):
+        # The image export renderer is loaded only when an image is made. A staging build
+        # changes it (its artwork request carries the session), so the site must publish
+        # the build's own, name it in the graph, and keep the base's file where it was.
+        before, after = tree(self.base / "public"), tree(self.site / "public")
+        names = self.names
+        self.assertEqual(after[names.lazy], (self.build / names.lazy).read_bytes())
+        self.assertEqual(after[names.production_lazy], before[names.production_lazy])
+        self.assertNotEqual(after[names.lazy], after[names.production_lazy])
+        graph = json.loads(after["browser-assets.json"])
+        self.assertIn(names.lazy, graph["assets"])
+        self.assertNotIn(names.production_lazy, graph["assets"])
+        self.assertNotIn(names.lazy, [graph["entries"]["hosted"], *graph["preloads"]])
+        planned = tool.files(self.site / "planner-input" / "browser")
+        self.assertIn(names.lazy.removeprefix("browser/"), planned)
+        self.assertNotIn(names.production_lazy.removeprefix("browser/"), planned)
+        self.assertIn(names.lazy, tool.read(self.site / "preparation.json")["added_other"])
 
     def test_a_base_page_that_starts_another_browser_is_refused_unless_kept_on_purpose(self):
         base = with_a_retired_page(self.base, self.root / "base-with-a-retired-page")
@@ -368,6 +392,8 @@ class StagingSite(unittest.TestCase):
         # The first staging build's files stay published, as any release's do, but the
         # planner holds the new build only, and every generated page starts it.
         self.assertIn(self.names.entry, after)
+        self.assertIn(self.names.lazy, after)
+        self.assertEqual(after[names.lazy], (build / names.lazy).read_bytes())
         self.assertEqual(
             {"browser/" + name for name in tool.files(second / "planner-input" / "browser")},
             {name for name in tool.files(build) if name.startswith("browser/")},

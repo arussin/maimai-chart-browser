@@ -68,6 +68,7 @@ test(
         'web/src/usage-staging.ts',
         'web/src/usage-client.ts',
         'web/src/runtime/verified-data.ts',
+        'web/src/views/score-export-canvas.ts',
         'web/src/domain/catalog-row-selection.ts',
       ])
         assert.ok(made.includes(name), name);
@@ -99,6 +100,19 @@ test(
       }
       const hosted = (await readFile(join(output, manifest.entries.hosted))).toString();
       assert.ok(hosted.includes('https://staging.maimai.party'));
+      // The image export asks for artwork with the session too; the packaged build does not.
+      const renderer = (inventory) =>
+        Object.keys(inventory.assets).filter((path) =>
+          path.startsWith('browser/score-export-canvas-'),
+        );
+      assert.equal(renderer(manifest).length, 1);
+      assert.equal(renderer(production).length, 1);
+      assert.notEqual(renderer(manifest)[0], renderer(production)[0]);
+      const staged = (await readFile(join(output, renderer(manifest)[0]))).toString();
+      assert.ok(staged.includes('credentials:"same-origin",mode:"same-origin"'));
+      assert.ok(!staged.includes('credentials:"omit"'));
+      const packaged = (await readFile(join(assets, renderer(production)[0]))).toString();
+      assert.ok(packaged.includes('credentials:"omit",mode:"same-origin"'));
       // Static snapshot manifest is enough to prove neither existing bundle was overwritten.
       assert.deepEqual(await productionInventory(), before);
       assert.notEqual(run(output).status, 0);

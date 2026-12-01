@@ -13,6 +13,7 @@ import {
   achievementSpriteLayout,
   ratingTier,
 } from '../src/views/score-export-style.ts';
+import { stagingSource } from '../staging-profile.mjs';
 
 test('official result sprite positions preserve every observed decimal', () => {
   for (const [value, expected] of [
@@ -208,12 +209,14 @@ test('Afterglow wrappers retain typed models, selected version artwork and indep
 
 function loaderFixture(
   jacketURL,
-  { packagedArtwork = false, unavailableArtwork, fetchResponse } = {},
+  { packagedArtwork = false, unavailableArtwork, fetchResponse, staging = false } = {},
 ) {
-  const source = readFileSync(
+  const packaged = readFileSync(
     new URL('../src/views/score-export-canvas.ts', import.meta.url),
     'utf8',
   );
+  // The staging build compiles this source with its one credential policy changed.
+  const source = staging ? stagingSource('src/views/score-export-canvas.ts', packaged) : packaged;
   // Keep this test offline while observing exactly which packaged modules the loader requests.
   const loaderSource = source
     .slice(source.indexOf('async function jackets('), source.indexOf('/** Local image preparation'))
@@ -394,6 +397,32 @@ test('missing Afterglow nameplate emits the existing finite fallback and keeps j
   assert.equal(fixture.requests.length, 1);
   assert.equal(fixture.timers.size, 0);
 });
+
+for (const staging of [false, true])
+  test(`behind an access gate the ${staging ? 'staging' : 'packaged'} artwork request ${staging ? 'brings its session and the jacket is drawn' : 'is turned away and the jacket falls back'}`, async () => {
+    const path = '/media/' + 'b'.repeat(64) + '.webp';
+    const fixture = loaderFixture(() => path, {
+      staging,
+      // The gate redirects a request that brings no session, and this request refuses
+      // redirects. Staging stands behind such a gate; production does not.
+      async fetchResponse(url, options) {
+        if (options.credentials !== 'same-origin') throw new TypeError('Failed to fetch');
+        return { ok: true, blob: async () => ({ type: 'image/webp', size: 32 }) };
+      },
+    });
+    const images = await fixture.load();
+    assert.equal(fixture.requests.length, 1);
+    const { url, options } = fixture.requests[0];
+    assert.equal(url, 'https://maimai.party' + path);
+    assert.equal(options.credentials, staging ? 'same-origin' : 'omit');
+    // Nothing else about the request differs: it cannot leave this origin either way.
+    assert.equal(options.mode, 'same-origin');
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.referrerPolicy, 'no-referrer');
+    assert.equal(images.has('jacket:synthetic'), staging);
+    assert.equal(fixture.fallbacks, staging ? 0 : 1);
+    assert.equal(fixture.timers.size, 0);
+  });
 
 test('async reviewed jacket resolution retains same-origin fetch privacy and remaining decode budget', async () => {
   const path = '/media/' + 'a'.repeat(64) + '.webp';
