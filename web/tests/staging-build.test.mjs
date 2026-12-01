@@ -60,12 +60,15 @@ test(
         'web/build.mjs',
         'web/build-graph.mjs',
         'web/staging-profile.mjs',
+        'web/package.json',
         'web/package-lock.json',
+        'web/tsconfig.json',
         'web/src/browser-entry.ts',
         'web/src/browser-offline.ts',
         'web/src/usage-staging.ts',
         'web/src/usage-client.ts',
         'web/src/runtime/verified-data.ts',
+        'web/src/domain/catalog-row-selection.ts',
       ])
         assert.ok(made.includes(name), name);
       assert.ok(!made.includes('web/src/usage.ts'));

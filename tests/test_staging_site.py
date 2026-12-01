@@ -61,7 +61,9 @@ def receipt_for(production, manifest_raw, inputs=None):
     }
 
 
-def staging_build(folder, *, tag="STAGING1", entry_gains=NAMES_ORIGIN, change=None):
+def staging_build(
+    folder, *, tag="STAGING1", entry_gains=NAMES_ORIGIN, preload_gains=b"\n//\n", change=None
+):
     """A folder shaped like ``node build.mjs --staging-output``: the packaged graph with
     another hosted entry and another first preload, as the real build's are. Python never
     runs the browser, so their bytes only have to differ, and the entry to name the
@@ -71,7 +73,10 @@ def staging_build(folder, *, tag="STAGING1", entry_gains=NAMES_ORIGIN, change=No
     written = {name: raw for name, raw in assets.items() if name != "browser-assets.json"}
     old_entry, old_preload = graph["entries"]["hosted"], graph["preloads"][0]
     entry, preload = f"browser/browser-entry-{tag}.js", f"browser/application-{tag}.js"
-    for old, new, gains in ((old_entry, entry, entry_gains), (old_preload, preload, b"\n//\n")):
+    for old, new, gains in (
+        (old_entry, entry, entry_gains),
+        (old_preload, preload, preload_gains),
+    ):
         written[new] = written.pop(old) + gains
         del graph["assets"][old]
         graph["assets"][new] = tool.fingerprint(written[new])
@@ -102,8 +107,7 @@ def record_inventory(release):
 
 def production_release(root):
     """A release folder as the production tools leave one: the public tree with the Web
-    Analytics allowance and sitemap dates, the planner input and the recorded inventory.
-    It also holds one page of a song the catalog no longer has, as a real release can."""
+    Analytics allowance and sitemap dates, the planner input and the recorded inventory."""
     preview = root / "preview"
     build_lab(write_package(root / "package"), preview, catalog_version="fixture-v1")
     base = root / "base"
@@ -118,16 +122,24 @@ def production_release(root):
     source_entry = next(row for row in source["releases"] if row["version"] == source["default"])
     document = decode_catalog_document(source_entry, raw, integration)
     data.retain_planner_input(preview, base / "planner-input", document)
-    song_page = next(
-        path
-        for name, path in sorted(tool.files(base / "public").items())
-        if name.startswith("en/songs/") and name.endswith("/index.html")
-    )
-    retired = base / "public" / RETIRED
-    retired.parent.mkdir(parents=True)
-    retired.write_bytes(song_page.read_bytes())
     record_inventory(base)
     return base
+
+
+def with_a_retired_page(base, copy):
+    """A copy of a release that also holds the page of a song the catalog no longer has,
+    as a real release can: an earlier page, which starts that release's browser."""
+    shutil.copytree(base, copy)
+    song_page = next(
+        path
+        for name, path in sorted(tool.files(copy / "public").items())
+        if name.startswith("en/songs/") and name.endswith("/index.html")
+    )
+    retired = copy / "public" / RETIRED
+    retired.parent.mkdir(parents=True)
+    retired.write_bytes(song_page.read_bytes())
+    record_inventory(copy)
+    return copy
 
 
 def assemble(arguments):
@@ -186,7 +198,7 @@ class StagingSite(unittest.TestCase):
         for mark in (b"cloudflareinsights", names.production_entry, names.production_preload):
             mark = mark if isinstance(mark, bytes) else mark.encode()
             self.assertIn(mark, before["index.html"])
-        pages = [name for name in after if name.endswith(".html") and name != RETIRED]
+        pages = [name for name in after if name.endswith(".html")]
         started = 0
         for name in pages:
             self.assertNotIn(b"cloudflareinsights", after[name], name)
@@ -213,14 +225,27 @@ class StagingSite(unittest.TestCase):
             {name for name in tool.files(self.build) if name.startswith("browser/")},
         )
 
-    def test_a_page_the_source_no_longer_generates_is_kept_as_the_base_has_it_and_counted(self):
-        before = (self.base / "public" / RETIRED).read_bytes()
-        self.assertEqual((self.site / "public" / RETIRED).read_bytes(), before)
+    def test_a_base_page_that_starts_another_browser_is_refused_unless_kept_on_purpose(self):
+        base = with_a_retired_page(self.base, self.root / "base-with-a-retired-page")
+        refused = self.root / "retired-page-refused"
+        with self.assertRaisesRegex(
+            ValueError, "holds 1 page.*--allow-base-app-pages.*retired-fixture-song"
+        ):
+            assemble(self.arguments(base, refused))
+        self.assertEqual([path.name for path in refused.iterdir()], ["planner-input"])
+        site = self.root / "retired-page-kept"
+        assemble(self.arguments(base, site, "--allow-base-app-pages"))
+        before = (base / "public" / RETIRED).read_bytes()
+        self.assertEqual((site / "public" / RETIRED).read_bytes(), before)
         self.assertIn(self.names.production_entry.encode(), before)
-        pages = tool.read(self.site / "preparation.json")["pages"]
+        pages = tool.read(site / "preparation.json")["pages"]
         self.assertEqual(pages["kept_from_the_base_without_regeneration"], 1)
         self.assertEqual(pages["of_those_starting_the_base_browser"], 1)
         self.assertEqual(pages["first_of_those"], [RETIRED])
+        # A base without such a page, as the live release is, records none.
+        pages = tool.read(self.site / "preparation.json")["pages"]
+        self.assertEqual(pages["of_those_starting_the_base_browser"], 0)
+        self.assertEqual(pages["first_of_those"], [])
         self.assertGreater(pages["generated_starting_the_staging_browser"], 20)
         self.assertGreater(pages["generated"], pages["generated_starting_the_staging_browser"])
 
@@ -231,7 +256,9 @@ class StagingSite(unittest.TestCase):
         self.assertEqual(after[at + 1], "  X-Robots-Tag: noindex")
         self.assertEqual(after[: at + 1] + after[at + 2 :], before)
         receipt = tool.read(self.site / "preparation.json")
-        self.assertEqual(receipt["headers_differ_from_the_base_only_by_noindex"], True)
+        self.assertEqual(receipt["headers_against_the_base"], "noindex line only")
+        # The record says the option was not given, though the one line went through.
+        self.assertEqual(receipt["metadata_changes"]["allow_headers_change"], False)
         self.assertEqual(
             [
                 line
@@ -258,7 +285,8 @@ class StagingSite(unittest.TestCase):
         site = self.root / "older-headers-allowed"
         assemble(self.arguments(base, site, "--allow-headers-change"))
         receipt = tool.read(site / "preparation.json")
-        self.assertEqual(receipt["headers_differ_from_the_base_only_by_noindex"], False)
+        self.assertEqual(receipt["headers_against_the_base"], "other")
+        self.assertEqual(receipt["metadata_changes"]["allow_headers_change"], True)
         self.assertEqual(
             sorted(
                 line
@@ -328,7 +356,8 @@ class StagingSite(unittest.TestCase):
         self.assertEqual(receipt["base_is_a_staging_site"], True)
         self.assertEqual((receipt["changed_files"], receipt["added_files"]), (0, 0))
         self.assertEqual(receipt["metadata_changes"]["headers_diff"], "")
-        self.assertEqual(receipt["headers_differ_from_the_base_only_by_noindex"], True)
+        self.assertEqual(receipt["headers_against_the_base"], "same")
+        self.assertEqual(receipt["metadata_changes"]["allow_headers_change"], False)
 
     def test_another_build_on_a_staging_site_replaces_the_browser_and_keeps_the_files(self):
         build = self.root / "staging-browser-2"
@@ -346,7 +375,7 @@ class StagingSite(unittest.TestCase):
         started = [
             name
             for name, body in after.items()
-            if name.endswith(".html") and name != RETIRED and b"data-maimai-browser" in body
+            if name.endswith(".html") and b"data-maimai-browser" in body
         ]
         self.assertGreater(len(started), 20)
         for name in started:
@@ -376,6 +405,18 @@ class StagingSite(unittest.TestCase):
             )
             with self.subTest(removed=removed), self.assertRaisesRegex(ValueError, "staging site"):
                 tool.baseline(copy)
+        # A production release's own record does not make it a staging site.
+        records = self.root / "records"
+        records.mkdir()
+        self.assertEqual(tool.is_staging_site(records), False)
+        for value, expected in (
+            ({"schema": "maimai-interface-release-1"}, False),
+            ({"schema": "maimai-data-release-1"}, False),
+            ([], False),
+            ({"schema": "maimai-staging-site-1"}, True),
+        ):
+            (records / "preparation.json").write_text(json.dumps(value), "utf-8")
+            self.assertEqual(tool.is_staging_site(records), expected, value)
         # And the library refuses the staging planner the production allowance.
         with self.assertRaisesRegex(ValueError, "staging browser"):
             public_release.plan_public_release(
@@ -507,16 +548,22 @@ class StagingBrowser(unittest.TestCase):
                 self.rewrite_receipt(inputs=inputs)
                 with self.refused(message):
                     staging.staging_browser(self.build)
-        # The same build held against a source whose adapter has changed since.
+        # The same build held against a source that has changed since: the staging
+        # profile, or the compiler configuration, which no module import shows.
         self.rebuilt()
-        other = self.root / "later-source"
-        for name in current:
-            (other / name).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(REPO / name, other / name)
-        with (other / "web/staging-profile.mjs").open("ab") as stream:
-            stream.write(b"\n// changed after the build\n")
-        with patch.object(tool, "SOURCE", other), self.refused("web/staging-profile.mjs"):
-            staging.staging_browser(self.build)
+        for changed in ("web/staging-profile.mjs", "web/tsconfig.json", "web/package.json"):
+            other = self.root / ("later-source-" + Path(changed).stem)
+            for name in current:
+                (other / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(REPO / name, other / name)
+            with (other / changed).open("ab") as stream:
+                stream.write(b"\n")
+            with (
+                self.subTest(changed=changed),
+                patch.object(tool, "SOURCE", other),
+                self.refused("other source than the one being built: " + changed),
+            ):
+                staging.staging_browser(self.build)
 
     def test_the_bytes_are_a_staging_build_whatever_the_receipt_says(self):
         # The packaged production graph under a receipt that describes it faithfully.
@@ -533,8 +580,11 @@ class StagingBrowser(unittest.TestCase):
         self.rebuilt(entry_gains=b"")
         with self.refused("packaged production entry"):
             staging.staging_browser(self.build)
-        # An entry that never names the staging origin, though another file does.
-        self.rebuilt(entry_gains=b"\n//another build\n")
+        # An entry that never names the staging origin, though a file it preloads does.
+        self.rebuilt(entry_gains=b"\n//another build\n", preload_gains=NAMES_ORIGIN)
+        self.assertIn(
+            ORIGIN.encode(), (self.build / "browser/application-STAGING1.js").read_bytes()
+        )
         with self.refused("entry does not name the staging origin"):
             staging.staging_browser(self.build)
 
@@ -549,7 +599,16 @@ class StagingBrowser(unittest.TestCase):
         def another_replaces(graph, written):
             graph["replaces"] = graph["replaces"][:-1]
 
-        for change in (another_offline, another_replaces):
+        def another_recovery(graph, written):
+            old = graph["recoveryPagination"]
+            body = written.pop(old) + b"\n"
+            new = "browser/recovery-pagination-" + tool.sha(body)[:16] + ".js"
+            written[new] = body
+            del graph["assets"][old]
+            graph["assets"][new] = tool.fingerprint(body)
+            graph["recoveryPagination"] = new
+
+        for change in (another_offline, another_replaces, another_recovery):
             with self.subTest(change=change.__name__):
                 self.rebuilt(change=change)
                 with self.refused("outside the hosted graph"):
@@ -600,6 +659,30 @@ class NoindexEverywhere(unittest.TestCase):
         )
 
 
+class HeadersAgainstTheBase(unittest.TestCase):
+    def test_the_one_line_is_told_from_any_other_difference_without_ever_refusing(self):
+        planned = b"/media/*\n  A: 1\n/*\n  B: 2\n"
+        marked = staging.noindex_everywhere(planned)
+        compare = staging.headers_against_the_base
+        self.assertEqual(compare(marked, planned, False), "noindex line only")
+        self.assertEqual(compare(marked, marked, True), "same")
+        self.assertEqual(compare(marked, marked, False), "same")
+        # A staging base has the line already, so it is never granted a second time.
+        self.assertEqual(compare(marked, planned, True), "other")
+        # Bases the line cannot be added to are other files, for the opt-in to decide.
+        for base in (
+            None,
+            planned.replace(b"\n", b"\r\n"),
+            b"/media/*\n  A: 1\n",
+            b"/*\n  X-Robots-Tag: all\n  B: 2\n",
+            planned + b"/*\n  C: 3\n",
+            b"\xff",
+            planned + b"/other\n  D: 4\n",
+        ):
+            with self.subTest(base=base):
+                self.assertEqual(compare(marked, base, False), "other")
+
+
 class CommandLine(unittest.TestCase):
     def test_the_parser_gives_prepare_every_value_it_reads(self):
         args = staging.arguments(
@@ -620,6 +703,7 @@ class CommandLine(unittest.TestCase):
                 "release": Path("R"),
                 "compatibility_date": "2026-12-01",
                 "allow_invitation_change": False,
+                "allow_base_app_pages": False,
                 "allow_headers_change": False,
                 "allow_redirects_change": False,
                 "release_date": None,

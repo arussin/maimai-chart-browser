@@ -13,8 +13,9 @@ Every page this source generates is generated with the staging browser from the 
 Nothing is patched over production HTML: each page names its browser entry and the files
 it preloads, so a page made for one browser cannot be turned into a page for the other
 afterwards. A page the base holds and this source no longer generates is kept as the base
-has it, as every path is; it still starts the base's browser, and the receipt counts
-such pages.
+has it, as every path is. If such a page starts the app, it starts the base's browser,
+which cannot work on staging; the tool then stops unless ``--allow-base-app-pages``
+says to keep it so, and the receipt counts such pages either way.
 
 This follows ``prepare_interface_release.prepare`` step for step and uses its functions,
 so the staging site is assembled over a previous release in the same way and keeps every
@@ -69,9 +70,14 @@ REQUIRED_INPUTS = (
     "web/build.mjs",
     "web/build-graph.mjs",
     "web/staging-profile.mjs",
+    "web/package.json",
     "web/package-lock.json",
+    "web/tsconfig.json",
     "web/src/browser-entry.ts",
     "web/src/usage-staging.ts",
+    # The two transports the staging profile rewrites.
+    "web/src/usage-client.ts",
+    "web/src/runtime/verified-data.ts",
 )
 PRODUCTION_ONLY_INPUT = "web/src/usage.ts"
 NOT_A_STAGING_RECEIPT = (
@@ -215,6 +221,22 @@ def noindex_everywhere(raw):
     return "\n".join(lines).encode()
 
 
+def headers_against_the_base(headers, base_headers, base_is_staging):
+    """How staging's ``_headers`` stands to the base's: ``same``; ``noindex line only``,
+    the one line that makes a production base's file staging's; or ``other``, which
+    needs the opt-in as in a release. A base file the line cannot be added to is
+    simply another file: this compares and never refuses."""
+    if headers == base_headers:
+        return "same"
+    if base_headers is not None and not base_is_staging:
+        try:
+            if headers == noindex_everywhere(base_headers):
+                return "noindex line only"
+        except ValueError:
+            pass
+    return "other"
+
+
 def starts_the_app(body):
     return b"data-maimai-browser" in body
 
@@ -313,11 +335,11 @@ def prepare(args):
     if redirects is not None:
         pending["_redirects"] = redirects
     pending["_headers"] = noindex_everywhere(pending["_headers"])
-    # Without the opt-in, _headers may differ from the base's in the one line that makes
-    # it staging's: none from a staging base, that line from a production base.
-    base_headers = raw_file(base / "public" / "_headers") if "_headers" in prior else None
-    headers_as_expected = base_headers is not None and pending["_headers"] == (
-        base_headers if base_is_staging else noindex_everywhere(base_headers)
+    # Without the opt-in, _headers may differ from the base's in the one line only.
+    headers_change = headers_against_the_base(
+        pending["_headers"],
+        raw_file(base / "public" / "_headers") if "_headers" in prior else None,
+        base_is_staging,
     )
     # What makes this a staging site, read back from what will be written.
     entry = graph["entries"]["hosted"]
@@ -346,10 +368,12 @@ def prepare(args):
         pending,
         prior,
         base / "public",
-        allow_headers_change=args.allow_headers_change or headers_as_expected,
+        allow_headers_change=args.allow_headers_change or headers_change == "noindex line only",
         release_date=args.release_date,
         allow_redirects_change=args.allow_redirects_change,
     )
+    # The record says whether the option was given, not what this tool let through.
+    metadata["allow_headers_change"] = args.allow_headers_change
     delta = {name: body for name, body in pending.items() if fingerprint(body) != prior.get(name)}
     rows = {**prior, **{name: fingerprint(body) for name, body in delta.items()}}
     inventory_from_records(rows)  # Strict path, case-alias, hash and directory validation.
@@ -360,11 +384,20 @@ def prepare(args):
     require(len(rows) <= PAID_FILES, "File limit exceeded")
     tool.require_publishable(rows)
     # Pages the base holds and this source does not generate are kept as they are, like
-    # every path. Those that start the app start the base's browser, not this build.
+    # every path. One that starts the app would start the base's browser, not this
+    # build: on staging that browser cannot read the data, because its requests carry
+    # no Access cookie, and a production page keeps the Web Analytics allowance.
     kept_pages = sorted(name for name in prior if name.endswith(".html") and name not in pending)
     kept_starting = [
         name for name in kept_pages if starts_the_app(raw_file(base / "public" / name))
     ]
+    require(
+        args.allow_base_app_pages or not kept_starting,
+        f"The base holds {len(kept_starting)} page(s) that start the app and that this "
+        "source does not generate. They would be published as the base has them, starting "
+        "the base's browser. Pass --allow-base-app-pages to keep them so. First: "
+        + "".join(kept_starting[:1]),
+    )
     tool.bind_source(args.expected_commit)
     tool.materialize(release / "public", rows, delta, base / "public")
     tool.verify(release / "public", rows)
@@ -413,7 +446,7 @@ def prepare(args):
             "of_those_starting_the_base_browser": len(kept_starting),
             "first_of_those": kept_starting[:20],
         },
-        "headers_differ_from_the_base_only_by_noindex": headers_as_expected,
+        "headers_against_the_base": headers_change,
         "worker_configuration_sha256": sha(configuration.encode("utf-8")),
         "inventory_sha256": sha(inventory_raw),
         "files": len(rows),
@@ -492,6 +525,13 @@ def arguments(argv=None):
         help="The staging Worker's compatibility date, for its configuration",
     )
     parser.add_argument("--allow-invitation-change", action="store_true")
+    parser.add_argument(
+        "--allow-base-app-pages",
+        action="store_true",
+        help="Keep pages of the base that start the app and that this source no longer "
+        "generates, as the base has them. They start the base's browser, not the staging "
+        "build, and do not work behind Access",
+    )
     parser.add_argument(
         "--allow-headers-change",
         action="store_true",

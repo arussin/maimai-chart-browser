@@ -137,8 +137,9 @@ Before anything is written, the staging build's folder is checked:
 - it holds the graph its manifest names, each file with the recorded hash,
   the build's receipt, and nothing else;
 - the receipt is the one a staging build writes, and every file it lists as
-  what the build was made from (the build's own files, the dependency lock,
-  each source file the compiler read) is the file the source being built has.
+  what the build was made from (the build's own files, the package and
+  compiler configuration, the dependency lock, each source file the compiler
+  read) is the file the source being built has.
   A build made before any of them changed, or in another checkout, is refused;
 - read from the bytes: the hosted entry is not the packaged production entry
   and names the staging origin, and everything outside the hosted graph (the
@@ -159,9 +160,13 @@ Worker, naming the staging Worker and this folder. Uploading the folder is a
 change to the account and is not this tool's.
 
 - A page the base holds and the source no longer generates is kept as the
-  base has it, like every other path. Such a page still starts the base's
-  browser, not the staging build; `preparation.json` counts them under `pages`
-  and names the first twenty.
+  base has it, like every other path. If such a page starts the app, it
+  starts the base's browser, not the staging build: behind Access that
+  browser cannot read the data, and a production page keeps the Web
+  Analytics allowance. The tool then stops, after it has planned and before
+  it writes the site, unless `--allow-base-app-pages` says to keep them so.
+  `preparation.json` counts kept pages under `pages` and names the first
+  twenty that start the app. The release live on December 1, 2026 has none.
 - `_headers` may differ from the base's by the one `noindex` line (from a
   production base) or not at all (from a staging base). Any other difference
   needs `--allow-headers-change`, as in a release, and is recorded as a diff.

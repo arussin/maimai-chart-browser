@@ -158,6 +158,7 @@ const recoveryPagination = await build({
   entryPoints: [resolve(base, 'src/domain/catalog-row-selection.ts')],
   format: 'iife',
   globalName: 'rowSelection',
+  metafile: true,
 });
 const recoveryBytes = Buffer.from(
   '(()=>{' +
@@ -196,20 +197,28 @@ if (staging) {
   )
     throw Error('Staging build did not select its exclusive usage adapter');
   // What this build was made from, for the tool that assembles a site with it: the
-  // build's own files, the dependency lock, and every file of the checkout the compiler
-  // read. Dependencies are covered by the lock and are not listed.
-  const made = new Map();
+  // build's own files, the package and compiler configuration, the dependency lock, and
+  // every file of the checkout the compiler read. Dependencies are covered by the lock
+  // and are not listed.
+  const made = new Map(),
+    checkout = await realpath(root);
   for (const path of [
-    ...['build.mjs', 'build-graph.mjs', 'staging-profile.mjs', 'package-lock.json'].map((name) =>
-      resolve(base, name),
-    ),
-    ...[hosted, offline]
+    ...[
+      'build.mjs',
+      'build-graph.mjs',
+      'staging-profile.mjs',
+      'package.json',
+      'package-lock.json',
+      'tsconfig.json',
+    ].map((name) => resolve(base, name)),
+    ...[hosted, offline, recoveryPagination]
       .flatMap((result) => Object.keys(result.metafile.inputs))
       .map((path) => resolve(path)),
   ]) {
-    const name = relative(root, path).replaceAll('\\', '/');
+    // Real paths on both sides, so a checkout reached through a link is still inside.
+    const name = relative(checkout, await realpath(path)).replaceAll('\\', '/');
     if (name.split('/').includes('node_modules')) continue;
-    if (isAbsolute(name) || name.startsWith('../'))
+    if (isAbsolute(name) || name === '' || name === '..' || name.startsWith('../'))
       throw Error('Staging build read a file outside the checkout: ' + path);
     made.set(name, digest(await readFile(path)).sha256);
   }
