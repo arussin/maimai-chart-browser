@@ -1,0 +1,19 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "maimai-private-usage-staging-bridge",
+  "main": "bridge.ts",
+  "compatibility_date": "2026-09-25",
+  "workers_dev": false,
+  "preview_urls": false,
+  "send_metrics": false,
+  "routes": [
+    { "pattern": "staging.maimai.party/__usage", "zone_name": "maimai.party" }
+  ],
+  "services": [
+    { "binding": "USAGE_COLLECTOR", "service": "maimai-private-usage-staging" }
+  ],
+  "observability": {
+    "enabled": false
+  },
+  "logpush": false
+}

@@ -34,7 +34,7 @@ not a safe rollout order. The explicit response header distinguishes limiter
 unavailability from database errors without logging private request data.
 
 **Staging bypasses the limiter**, even if one is bound: its separately built entry
-is behind the Access-protected Pages bridge, which strips IP, cookies, Access
+is behind the Access-protected bridge Worker, which strips IP, cookies, Access
 identity and cf metadata. Do not forward an address just to rate-limit staging.
 Keep Access protection, no public Worker route/workers.dev, `USAGE_COLLECTOR`
 service binding and the separate staging `USAGE_DB`. This is deliberately not
@@ -221,14 +221,14 @@ The second form issues exactly three read-only SELECTs through Wrangler. It defa
 ## Separate staging adapter
 
 `worker.ts` binds the collector to `https://maimai.party`. `staging.ts` is a separate
-entry that binds the same implementation to `https://maimai-party-staging.pages.dev`.
+entry that binds the same implementation to `https://staging.maimai.party`.
 Neither accepts an environment override for origin. Local tests exercise both
 entries against distinct real local D1 databases and reject cross-origin requests.
 This is local isolation evidence, not evidence that hosted staging exists.
 
 Provision staging with its own D1 database and an explicitly reviewed access policy.
-The Pages project base hostname and every preview/custom hostname must be covered;
-protecting only branch preview URLs is insufficient. Browser staging must use a
+The staging hostname and every version address of the staging site Worker must be
+covered; protecting only the hostname is insufficient. Browser staging must use a
 separate explicit test collector adapter. Never relax production eligibility to
 make staging tests send events. Verify signed-out denial and intended-owner access
 before enabling a staging collector or exposing a hosted preview.
@@ -263,18 +263,26 @@ It uses fictional dates/data, a child-process loopback transport guard and the
 same pinned Wrangler CLI as the owner command. Failed fixtures remain in the
 approved temporary directory for diagnosis; successful ones are removed.
 
-## Private staging Pages transport
+## Private staging transport
 
-The separately compiled `pages/functions/__usage.ts` route calls the existing
-staging collector through `USAGE_COLLECTOR`; it never calls a public Worker URL.
-`pages/wrangler.jsonc` names only `maimai-party-staging`, with that binding targeting
-`maimai-private-usage-staging`. It has no D1 binding. The collector has its own
+Staging mirrors production: a site Worker that holds only files answers the staging
+hostname, and one exact route in front of it, `staging.maimai.party/__usage`, leads to
+a small bridge Worker. Until December 2026 this was a Pages Function on the staging
+Pages project; the bridge keeps every property that function had.
+
+The separately compiled `bridge/bridge.ts` calls the existing staging collector
+through `USAGE_COLLECTOR`; it never calls a public Worker URL. `bridge/wrangler.jsonc`
+names only `maimai-private-usage-staging-bridge`, with that one route and with the
+binding targeting `maimai-private-usage-staging`. It has no D1 binding, no
+`workers.dev` address, no version addresses and no logs. The collector has its own
 `USAGE_DB` bound to `maimai-usage-staging`, its own kill switch, and no production
 database or service. Keep `USAGE_ENABLED=false` until owner verification. Disable
 the collector's workers.dev and preview URLs and give it no public route.
 
-Access must protect the base hostname, every deployment/preview hostname, every
-static asset and `/__usage`. There is no collector bypass policy. The browser
+Access must protect the staging hostname, every version address of the staging site
+Worker, every static asset and `/__usage`. There is no collector bypass policy.
+The Access application for the hostname must exist before the hostname has a DNS
+record or a route: deploying the bridge creates its route at once. The browser
 lets its normal same-origin cookie mechanism authenticate public-data and usage
 requests; application code never reads cookies. Existing production/offline
 requests still omit credentials. The bridge reconstructs a fresh streaming request
@@ -286,42 +294,36 @@ owns size, finite-payload, origin, opt-out, kill and daily-aggregation checks.
 The bridge accepts only the exact staging origin and `/__usage` without a query;
 missing/failed bindings return empty 503 responses. It uses edge-supported manual
 redirect mode and refuses any 3xx response without following or exposing its
-Location. Browser public reads continue to use `redirect: 'error'`.
+Location. Browser public reads continue to use `redirect: 'error'`. The route is
+exact, as production's is, so the zone never hands the bridge a query string or
+another path; such a request falls to the site Worker, which has no such file.
+The bridge refuses them itself as well.
 
-From a prepared disposable usage-worker workspace, assemble the **complete**
-reviewed staging site under `pages/site`, using the separate staging browser
-manifest when generating HTML and immutable resource references. Do not copy
-only the new chunks over existing HTML. Keep receipts outside `site`. Then use
-the existing pinned Wrangler, without an install or a new publishing mechanism:
+The staging site is a **complete** reviewed site folder, assembled outside source
+with the separate staging browser manifest when generating HTML and immutable
+resource references. Do not copy only the new chunks over existing HTML, and keep
+receipts outside the folder. It is uploaded as a version of the staging site Worker
+with the configuration `scripts/site_worker.py` writes, the same one production
+uses: files only, no code, so the folder may hold no `_worker.js` or `_routes.json`.
+The bridge is a separate Worker and is never part of a site folder or a production
+artifact.
 
-    node node_modules/wrangler/bin/wrangler.js pages functions build pages/functions --project-directory pages --outdir pages/site/_worker.js
+`bridge/bridge-bindings.d.ts` declares the one binding by hand and uses the existing
+runtime declarations. `wrangler types` is not used for it: for a Worker with an entry
+module it also declares that module globally, which collides with the collector's
+generated declarations when both are type-checked together. A web test holds the
+configuration to exactly that binding and route.
 
-Place the reviewed `pages/_routes.json` at `pages/site/_routes.json`; only the usage
-path invokes Functions, while other paths retain Pages asset handling. The
-compiled `_worker.js` directory includes the generated router and its ASSETS
-fallback. It belongs only in the separate staging artifact. Do not place it in
-an accepted production artifact or point its config at the production project.
+Before enabling the collector, the owner must separately verify and retain
+readbacks that invocation/request logs, payload logging, tail consumers and export
+sinks are disabled on the bridge and on the staging site Worker, alongside the
+collector's `observability.enabled=false` and `logpush=false`. Neither bridge nor
+collector logs payloads. Do not disable unrelated Access security logs. Missing
+logging readback is an open activation gate, not evidence of disabled logging.
 
-The explicit staging `nodejs_compat` flag binds compiler and runtime behavior.
-Pinned Wrangler 4.135.0 defaults an unspecified Pages Node mode to its v1
-polyfills, whose initial output imported `node:stream` and `node:events`. The
-explicit current mode avoids that implicit build/runtime mismatch. This does not
-change the production collector's compatibility settings. Binding declarations
-are generated from the staging config, using the existing runtime declarations:
-
-    cd pages
-    node ../node_modules/wrangler/bin/wrangler.js types --config=wrangler.jsonc --include-runtime=false --env-interface=StagingPagesEnv pages-bindings.d.ts
-
-Pages' Wrangler configuration does **not** accept the Worker's observability or
-logpush fields. Before enabling the collector, the owner must separately verify
-and retain readbacks that Pages invocation/request logs, payload logging, tail
-consumers and export sinks are disabled, alongside the collector's
-`observability.enabled=false` and `logpush=false`. Neither bridge nor collector
-logs payloads. Do not disable unrelated Access security logs. Missing logging
-readback is an open activation gate, not evidence of disabled logging.
-
-Run web tests and `npm run check && npm test` in usage-worker. The latter compiles
-the actual Pages router and exercises a native service binding into the existing
+Run web tests and `npm run check && npm test` in usage-worker. The latter has the
+pinned Wrangler bundle the actual bridge from its configuration without deploying
+it, and exercises a native service binding into the existing
 collector with a separate local D1, including no-write cases. Its CLI child has
 isolated configuration, no credentials, disabled metrics/update banner and a
 non-loopback transport denial; failed fixtures remain for diagnosis. Local

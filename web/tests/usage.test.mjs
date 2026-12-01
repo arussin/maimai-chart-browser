@@ -496,8 +496,8 @@ test('all new lifecycle counters honor opt-outs, suspension and the usage kill s
 });
 
 for (const [name, module, host, forbidden] of [
-  ['production', source, 'maimai.party', 'maimai-party-staging.pages.dev'],
-  ['staging', stagingSource, 'maimai-party-staging.pages.dev', 'maimai.party'],
+  ['production', source, 'maimai.party', 'staging.maimai.party'],
+  ['staging', stagingSource, 'staging.maimai.party', 'maimai.party'],
 ]) {
   test(
     name + ' usage has an exclusive build-selected origin and unchanged privacy controls',

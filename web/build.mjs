@@ -200,7 +200,7 @@ if (staging) {
     JSON.stringify(
       {
         schema_version: 'maimai-staging-browser-1',
-        usage_origin: 'https://maimai-party-staging.pages.dev',
+        usage_origin: 'https://staging.maimai.party',
         production_manifest_sha256: digest(
           await readFile(resolve(productionAssets, 'browser-assets.json')),
         ).sha256,

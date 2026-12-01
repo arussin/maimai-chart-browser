@@ -9,15 +9,13 @@ class WorkerRequest extends Request {
     super(input, init?.body ? { ...init, duplex: 'half' } : init);
   }
 }
-const { onRequest } = evaluateModule(
-  await moduleSource('../../usage-worker/pages/functions/__usage'),
-  {
-    URL,
-    Headers,
-    Request: WorkerRequest,
-    Response,
-  },
-);
+const bridge = evaluateModule(await moduleSource('../../usage-worker/bridge/bridge'), {
+  URL,
+  Headers,
+  Request: WorkerRequest,
+  Response,
+}).default;
+const onRequest = ({ request, env }) => bridge.fetch(request, env);
 const collector = evaluateModule(await moduleSource('../../usage-worker/staging'), {
   URL,
   Response,
@@ -26,7 +24,7 @@ const collector = evaluateModule(await moduleSource('../../usage-worker/staging'
   Date,
   Intl,
 }).default;
-const origin = 'https://maimai-party-staging.pages.dev';
+const origin = 'https://staging.maimai.party';
 const body = JSON.stringify({
   version: 1,
   events: [{ event: 'page_view', page: 'charts', detail: '', count: 1 }],
@@ -39,7 +37,7 @@ function request(options = {}) {
     ...(method === 'GET' ? {} : { body: options.body ?? body }),
   });
 }
-test('Pages bridge strips authentication and identity before invoking the existing collector', async () => {
+test('bridge strips authentication and identity before invoking the existing collector', async () => {
   const calls = [],
     statements = [];
   const env = {
@@ -89,7 +87,7 @@ test('Pages bridge strips authentication and identity before invoking the existi
   assert.equal(statements.length, 1);
   assert.ok(!JSON.stringify(statements).includes('PRIVATE-SENTINEL'));
 });
-test('Pages bridge rejects other origins and nonexact paths without calling the binding', async () => {
+test('bridge rejects other origins and nonexact paths without calling the binding', async () => {
   const env = {
     USAGE_COLLECTOR: {
       fetch() {
@@ -100,8 +98,11 @@ test('Pages bridge rejects other origins and nonexact paths without calling the 
   for (const url of [
     'https://maimai.party/__usage',
     'https://other.invalid/__usage',
-    'https://preview.maimai-party-staging.pages.dev/__usage',
-    'http://maimai-party-staging.pages.dev/__usage',
+    'https://preview.staging.maimai.party/__usage',
+    'http://staging.maimai.party/__usage',
+    // The Pages project this replaced, and the shape of a Worker's version address.
+    'https://maimai-party-staging.pages.dev/__usage',
+    'https://0123abcd-maimai-party-site-staging.example.workers.dev/__usage',
     origin + ':8443/__usage',
     origin + '/__usage/',
     origin + '/__usage?x=1',
@@ -169,13 +170,31 @@ test('missing or failed private binding is unavailable without private error det
     assert.equal(response.headers.get('Cache-Control'), 'no-store');
   }
 });
-test('staging Pages routing is narrow and has no production source entry', async () => {
-  const routes = JSON.parse(
-    await readFile(new URL('../../usage-worker/pages/_routes.json', import.meta.url)),
+test('staging bridge routing is narrow and has no production source entry', async () => {
+  const config = JSON.parse(
+    await readFile(new URL('../../usage-worker/bridge/wrangler.jsonc', import.meta.url)),
   );
-  assert.deepEqual(routes, { version: 1, include: ['/__usage', '/__usage/'], exclude: [] });
+  // This file is deployed as it stands, and a deploy sets the named Worker's code and routes
+  // to what it says. So every value is held: another Worker's name here would replace that
+  // Worker, and another entry would bypass the bridge.
+  assert.deepEqual(config, {
+    $schema: '../node_modules/wrangler/config-schema.json',
+    name: 'maimai-private-usage-staging-bridge',
+    main: 'bridge.ts',
+    compatibility_date: '2026-09-25',
+    // No address of its own, and no logs.
+    workers_dev: false,
+    preview_urls: false,
+    send_metrics: false,
+    // One exact route on the staging hostname, as production's is: nothing else reaches it.
+    routes: [{ pattern: new URL(origin).host + '/__usage', zone_name: 'maimai.party' }],
+    // Its only binding is the private staging collector.
+    services: [{ binding: 'USAGE_COLLECTOR', service: 'maimai-private-usage-staging' }],
+    observability: { enabled: false },
+    logpush: false,
+  });
   const build = await readFile(new URL('../../usage-worker/package.json', import.meta.url), 'utf8');
-  assert.ok(!JSON.parse(build).scripts.build.includes('pages/'));
+  assert.ok(!JSON.parse(build).scripts.build.includes('bridge'));
   const productionConfig = await readFile(
     new URL('../../usage-worker/wrangler.jsonc', import.meta.url),
     'utf8',

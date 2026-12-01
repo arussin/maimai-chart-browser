@@ -17,7 +17,7 @@ async function readBody(request:Request):Promise<unknown>{
   return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
 }
 /** Only separately built entry points choose a collector origin. */
-export function createCollector(origin: 'https://maimai.party' | 'https://maimai-party-staging.pages.dev', {requireLimiter = true}: {requireLimiter?: boolean} = {}) {
+export function createCollector(origin: 'https://maimai.party' | 'https://staging.maimai.party', {requireLimiter = true}: {requireLimiter?: boolean} = {}) {
 return {
   async fetch(request:Request,env:Env):Promise<Response>{
     const url=new URL(request.url);
