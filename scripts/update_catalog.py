@@ -2,6 +2,8 @@
 
 prepare produces an immutable candidate, change report and checksummed receipt.
 publish verifies that receipt and the owner's checked main branch before Direct Upload.
+publish uploads to the Pages project only; a candidate prepared under the site Worker's
+capacity review is refused there and goes through the release driver.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ import urllib.request
 from pathlib import Path
 
 from maimai_intelligence import corpus_update
+from maimai_intelligence.capacity_policy import PAGES_PAID, WORKERS_PAID
 from maimai_intelligence.corpus_update import (
     chart_changes as chart_changes,
 )
@@ -140,6 +143,18 @@ def publish_update(
             return read_json(run / "publication.json")
         if (run / "publish-attempt.json").exists():
             raise ValueError("An upload was attempted; inspect deployment history before retrying")
+        # Before any tool is called: this command uploads to the Pages project only, under
+        # the default profile or the Pages review, and under nothing it does not know.
+        capacity = receipt.get("release", {}).get("capacity", {})
+        profile = capacity.get("profile")
+        if profile == WORKERS_PAID.name:
+            raise ValueError(
+                "This candidate was prepared under the site Worker's capacity review, and "
+                "this command uploads to Pages only. Assemble it with "
+                "scripts/prepare_data_release.py and publish it through the release driver"
+            )
+        if profile not in (PAGES_PAID.name, "pages-default"):
+            raise ValueError("Unknown candidate capacity profile")
         git_command = [str(git), "-c", f"safe.directory={REPO_ROOT}"]
         if runner([str(gh), "api", "user", "--jq", ".login"]) != OWNER:
             raise ValueError("Only arussin may publish the official catalog")
@@ -156,8 +171,7 @@ def publish_update(
         env = {**os.environ, "CLOUDFLARE_ACCOUNT_ID": ACCOUNT, "WRANGLER_SEND_METRICS": "false"}
         wrangler = str(Path(wrangler).resolve())
         prefix = [str(node), wrangler]
-        capacity = receipt.get("release", {}).get("capacity", {})
-        if capacity.get("profile") == "pages-paid-100000":
+        if profile == PAGES_PAID.name:
             if capacity.get("account_id") != ACCOUNT or capacity.get("project") != PROJECT:
                 raise ValueError("Capacity review names a different publication target")
             version = runner(prefix + ["--version"], env=env)
@@ -325,7 +339,8 @@ def main(argv=None):
         action.add_argument(
             "--capacity-review",
             type=Path,
-            help="Private reviewed capacity evidence; default is 20,000 files",
+            help="Private reviewed capacity evidence, for Pages or for the site Worker; "
+            "default is 20,000 files",
         )
         action.add_argument(
             "--capacity-sha256", help="Explicitly reviewed SHA256 of the capacity review"

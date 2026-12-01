@@ -205,6 +205,160 @@ class CatalogUpdateTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "required together"):
             self.prepare(capacity_review=path)
 
+    def rewrite_ready(self, run, change):
+        ready = read_json(run / "ready.json")
+        change(ready)
+        (run / "ready.json").unlink()
+        atomic_json(run / "ready.json", ready)
+
+    def test_a_receipt_cannot_drop_the_review_its_candidate_was_prepared_under(self):
+        import shutil
+
+        from maimai_intelligence import corpus_update
+        from tests.test_publication_capacity import capacity_fixture
+
+        def emptied(ready):
+            ready["release"]["capacity"] = {}
+
+        def removed(ready):
+            del ready["release"]["capacity"]
+
+        def defaulted(ready):
+            ready["release"]["capacity"] = {"profile": "pages-default", "max_files": 20000}
+
+        def unbound(ready):
+            defaulted(ready)
+            del ready["attempt_sha256"]
+
+        def nulled(ready):
+            ready["release"]["capacity"] = None
+
+        def listed(ready):
+            ready["release"] = []
+
+        for worker in (False, True):
+            path, digest = capacity_fixture(self.root / f"capacity-{worker}", worker=worker)
+            for change, message in (
+                (emptied, "capacity review differs from bound"),
+                (removed, "capacity review differs from bound"),
+                (defaulted, "capacity review differs from bound"),
+                (nulled, "Candidate changed"),
+                (listed, "Candidate changed"),
+            ):
+                run = self.prepare(capacity_review=path, capacity_sha256=digest)
+                update.verify_candidate(run)
+                self.rewrite_ready(run, change)
+                self.calls, self.actor, self.deployed = [], "arussin", False
+                with self.subTest(worker=worker, change=change.__name__):
+                    with self.assertRaisesRegex(ValueError, message):
+                        update.verify_candidate(run)
+                    with self.assertRaisesRegex(ValueError, message):
+                        update.publish_update(run, runner=self.runner)
+                    self.assertEqual(self.calls, [])
+                    self.assertFalse(self.deployed)
+                    self.assertFalse((run / "publish-attempt.json").exists())
+            # Nor can the receipt leave out the attempt whose inputs it is held to, even
+            # with the attempt's own record and the staged review taken away as well.
+            run = self.prepare(capacity_review=path, capacity_sha256=digest)
+            self.rewrite_ready(run, unbound)
+            with self.subTest(worker=worker, change="unbound"):
+                with self.assertRaisesRegex(ValueError, "does not bind its attempt"):
+                    update.verify_candidate(run)
+                (run / "attempt.json").unlink()
+                shutil.rmtree(run / "capacity")
+                with self.assertRaisesRegex(ValueError, "does not bind its attempt"):
+                    update.verify_candidate(run)
+                with self.assertRaisesRegex(ValueError, "does not bind its attempt"):
+                    update.publish_update(run, runner=self.runner)
+                self.assertEqual(self.calls, [])
+        # A candidate prepared without a review names the default profile, has nothing
+        # staged, and is held to the default file limit.
+        for change in (emptied, removed):
+            plain = self.prepare()
+            self.rewrite_ready(plain, change)
+            with self.subTest(change=change.__name__):
+                with self.assertRaisesRegex(ValueError, "Unknown candidate capacity profile"):
+                    update.verify_candidate(plain)
+        plain = self.prepare()
+        update.verify_candidate(plain)
+        (plain / "capacity").mkdir()
+        with self.assertRaisesRegex(ValueError, "capacity review changed"):
+            update.verify_candidate(plain)
+        (plain / "capacity").rmdir()
+        files = len(read_json(plain / "ready.json")["files"])
+        with patch.object(corpus_update, "DEFAULT_FILES", files - 1):
+            with self.assertRaisesRegex(ValueError, "Unknown candidate capacity profile"):
+                update.verify_candidate(plain)
+        self.rewrite_ready(
+            plain,
+            lambda ready: ready["release"].update(
+                capacity={"profile": "pages-default", "max_files": files - 1}
+            ),
+        )
+        with patch.object(corpus_update, "DEFAULT_FILES", files - 1):
+            with self.assertRaisesRegex(ValueError, "exceeds the default file limit"):
+                update.verify_candidate(plain)
+        with patch.object(corpus_update, "DEFAULT_FILES", files):
+            self.rewrite_ready(
+                plain,
+                lambda ready: ready["release"].update(
+                    capacity={"profile": "pages-default", "max_files": files}
+                ),
+            )
+            update.verify_candidate(plain)
+
+    def test_a_worker_review_prepares_a_candidate_this_publisher_refuses(self):
+        from tests.test_publication_capacity import capacity_fixture
+
+        path, digest = capacity_fixture(self.root / "capacity-input", worker=True)
+        run = self.prepare(capacity_review=path, capacity_sha256=digest)
+        receipt = update.verify_candidate(run)
+        capacity = receipt["release"]["capacity"]
+        self.assertEqual(
+            (capacity["profile"], capacity["worker"], capacity["review_sha256"]),
+            ("workers-paid-100000", "fictional-site", digest),
+        )
+        self.assertNotIn("project", capacity)
+        self.assertFalse(any("capacity" in name for name in receipt["files"]))
+        # The same public files as a candidate prepared without a review.
+        self.assertEqual(receipt["files"], update.verify_candidate(self.prepare())["files"])
+        # This command uploads to Pages, so it stops before it calls anything.
+        self.calls, self.actor, self.deployed = [], "arussin", False
+        with self.assertRaisesRegex(ValueError, "uploads to Pages only"):
+            update.publish_update(run, runner=self.runner)
+        self.assertEqual(self.calls, [])
+        self.assertFalse(self.deployed)
+        self.assertFalse((run / "publish-attempt.json").exists())
+        # Nor does it upload under a profile it does not know, whatever let one through.
+        for capacity in ({"profile": "workers-unlimited"}, {}):
+            unknown = {**receipt, "release": {"capacity": capacity}}
+            with patch.object(update, "verify_candidate", return_value=unknown):
+                with self.assertRaisesRegex(ValueError, "Unknown candidate capacity profile"):
+                    update.publish_update(run, runner=self.runner)
+            self.assertEqual(self.calls, [])
+        # A receipt cannot name the Pages profile over the Worker's review, or the reverse.
+        original = read_json(run / "ready.json")["release"]["capacity"]
+        for changed in (
+            {**original, "profile": "pages-paid-100000"},
+            {
+                **{key: value for key, value in original.items() if key != "worker"},
+                "profile": "pages-paid-100000",
+                "project": "fictional-site",
+                "plan": "pro",
+                "upload_method": "wrangler-direct-upload-v4",
+            },
+            {**original, "profile": "workers-unlimited"},
+            {**original, "profile": []},
+        ):
+            self.rewrite_ready(run, lambda ready, to=changed: ready["release"].update(capacity=to))
+            with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, "capacity"):
+                update.verify_candidate(run)
+        self.rewrite_ready(run, lambda ready: ready["release"].update(capacity=original))
+        update.verify_candidate(run)
+        (run / "capacity/entitlement.json").write_text("changed")
+        with self.assertRaisesRegex(ValueError, "integrity mismatch"):
+            update.verify_candidate(run)
+
     def test_prepare_retains_preceding_public_references_and_binds_inputs(self):
         preceding = self.root / "preceding-public"
         update.build_public_release(self.browser, preceding)

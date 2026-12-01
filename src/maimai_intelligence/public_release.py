@@ -841,9 +841,10 @@ def _finalize_release_plan(
     sizes = {name: len(raw) for name, raw in pending.items()}
     sizes["manifest.json"] = len(canonical(public_manifest)) + 1
     capacity_error = None
+    host = capacity.profile.host if capacity else "Pages"
     if len(sizes) > file_limit:
         capacity_error = (
-            f"Public release exceeds the Cloudflare Pages file count limit: {len(sizes)} > "
+            f"Public release exceeds the Cloudflare {host} file count limit: {len(sizes)} > "
             f"{file_limit}; "
             f"{len(legacy_assets)} legacy index/detail assets retained, "
             f"{seo_summary['localized_documents']} localized documents. "
@@ -851,7 +852,7 @@ def _finalize_release_plan(
         )
     for name, size in sizes.items():
         if size > MAX_PUBLIC_FILE_BYTES:
-            raise ValueError(f"Public asset exceeds the Cloudflare Pages file size limit: {name}")
+            raise ValueError(f"Public asset exceeds the Cloudflare {host} file size limit: {name}")
     summary = {
         "catalogs": len(releases),
         "files": len(pending) + 1,

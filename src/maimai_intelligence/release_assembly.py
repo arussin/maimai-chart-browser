@@ -92,7 +92,7 @@ def _read_file(path: Path) -> bytes:
             raise ValueError("Release assets must be ordinary files")
         raw = stream.read(MAX_FILE_BYTES + 1)
     if len(raw) > MAX_FILE_BYTES:
-        raise ValueError("Release asset exceeds the Pages per-file limit")
+        raise ValueError("Release asset exceeds the hosting per-file limit")
     _checked_path(path)
     return raw
 
@@ -136,7 +136,7 @@ def _overlap(first: Path, second: Path) -> bool:
 
 def _write_file(raw: bytes, destination: Path, expected: Fingerprint) -> None:
     if len(raw) > MAX_FILE_BYTES:
-        raise ValueError("Release asset exceeds the Pages per-file limit")
+        raise ValueError("Release asset exceeds the hosting per-file limit")
     if _fingerprint(raw) != expected:
         raise ValueError("Selected source bytes changed during assembly")
     _checked_path(destination)

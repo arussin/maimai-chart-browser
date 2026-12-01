@@ -15,7 +15,10 @@ from pathlib import Path
 
 from .capacity_policy import MAX_REVIEW_AGE as MAX_REVIEW_AGE
 from .capacity_policy import PAID_FILES as PAID_FILES
-from .capacity_policy import CapacityAuthority
+from .capacity_policy import PAID_PROFILES, CapacityAuthority
+
+# The profile names a release receipt may carry besides the default.
+PAID_PROFILE_NAMES = tuple(profile.name for profile in PAID_PROFILES)
 
 
 def _closed_object(pairs):
@@ -39,7 +42,12 @@ class ReviewedCapacity(CapacityAuthority):
 
 
 def read_capacity_review(path, reviewed_sha256, *, now=None) -> ReviewedCapacity:
-    """Read a closed review and its three bound evidence files; no account I/O."""
+    """Read a closed review and its three bound evidence files; no account I/O.
+
+    The review's schema selects the profile, Pages or the Worker, and every other field
+    must then be that profile's own: its name, its target, one of its plans and its upload
+    method.
+    """
     if not _digest(reviewed_sha256):
         raise ValueError("An explicitly reviewed capacity SHA256 is required")
     path = Path(path).resolve()
@@ -48,23 +56,25 @@ def read_capacity_review(path, reviewed_sha256, *, now=None) -> ReviewedCapacity
     if len(raw) > 64 * 1024 or hashlib.sha256(raw).hexdigest() != reviewed_sha256:
         raise ValueError("Capacity review hash or size mismatch")
     value = json.loads(raw, object_pairs_hook=_closed_object)
-    expected = {
-        "schema_version",
-        "profile",
-        "account_id",
-        "project",
-        "plan",
-        "verified_at",
-        "billing",
-        "upload_method",
-        "evidence",
-    }
+    schema = value.get("schema_version") if isinstance(value, dict) else None
+    profile = next((item for item in PAID_PROFILES if item.review_schema == schema), None)
     if (
-        not isinstance(value, dict)
-        or set(value) != expected
-        or value["schema_version"] != "pages-capacity-review-1"
-        or value["profile"] != "pages-paid-100000"
-        or value["upload_method"] != "wrangler-direct-upload-v4"
+        profile is None
+        or set(value)
+        != {
+            "schema_version",
+            "profile",
+            "account_id",
+            profile.target,
+            "plan",
+            "verified_at",
+            "billing",
+            "upload_method",
+            "evidence",
+        }
+        or value["profile"] != profile.name
+        or value["plan"] not in profile.plans
+        or value["upload_method"] != profile.upload_method
     ):
         raise ValueError("Invalid paid capacity review")
     billing = value["billing"]
@@ -97,7 +107,7 @@ def read_capacity_review(path, reviewed_sha256, *, now=None) -> ReviewedCapacity
         verified.append((purpose, record["sha256"]))
     review = ReviewedCapacity(
         value["account_id"],
-        value["project"],
+        value[profile.target],
         value["plan"],
         value["verified_at"],
         (billing["amount"], billing["currency"], billing["interval"]),

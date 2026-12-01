@@ -5,11 +5,19 @@ import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from maimai_intelligence.publication_capacity import read_capacity_review, stage_capacity_review
+from maimai_intelligence.capacity_policy import PAGES_PAID, WORKERS_PAID
+from maimai_intelligence.publication_capacity import (
+    PAID_PROFILE_NAMES,
+    read_capacity_review,
+    stage_capacity_review,
+)
 
 
-def capacity_fixture(directory, *, verified_at=None):
-    """Fictional owner evidence for local tests; never claims a real entitlement."""
+def capacity_fixture(directory, *, verified_at=None, worker=False):
+    """Fictional owner evidence for local tests; never claims a real entitlement.
+
+    The Pages project's review, or with ``worker`` the site Worker's.
+    """
     directory = Path(directory)
     directory.mkdir(exist_ok=True)
     evidence = {}
@@ -19,14 +27,14 @@ def capacity_fixture(directory, *, verified_at=None):
         (directory / name).write_bytes(raw)
         evidence[purpose] = {"path": name, "sha256": hashlib.sha256(raw).hexdigest()}
     value = {
-        "schema_version": "pages-capacity-review-1",
-        "profile": "pages-paid-100000",
+        "schema_version": "workers-capacity-review-1" if worker else "pages-capacity-review-1",
+        "profile": "workers-paid-100000" if worker else "pages-paid-100000",
         "account_id": "a" * 32,
-        "project": "fictional-preview",
-        "plan": "pro",
+        **({"worker": "fictional-site"} if worker else {"project": "fictional-preview"}),
+        "plan": "workers-paid" if worker else "pro",
         "verified_at": (verified_at or datetime.now(UTC)).isoformat(),
-        "billing": {"amount": 25, "currency": "USD", "interval": "month"},
-        "upload_method": "wrangler-direct-upload-v4",
+        "billing": {"amount": 5 if worker else 25, "currency": "USD", "interval": "month"},
+        "upload_method": "wrangler-versions-upload-v4" if worker else "wrangler-direct-upload-v4",
         "evidence": evidence,
     }
     path = directory / "review.json"
@@ -35,11 +43,87 @@ def capacity_fixture(directory, *, verified_at=None):
 
 
 class PublicationCapacityTests(unittest.TestCase):
+    """Every test runs for the Pages review here and for the Worker's in the subclass."""
+
+    worker = False
+    profile, other = PAGES_PAID, WORKERS_PAID
+    target = "fictional-preview"
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
-        self.path, self.digest = capacity_fixture(self.root)
+        self.path, self.digest = capacity_fixture(self.root, worker=self.worker)
+
+    def rejected(self, value):
+        raw = json.dumps(value).encode()
+        self.path.write_bytes(raw)
+        with self.assertRaisesRegex(ValueError, "Invalid paid capacity review"):
+            read_capacity_review(self.path, hashlib.sha256(raw).hexdigest())
+
+    def test_the_review_selects_its_own_profile_and_receipt(self):
+        review = read_capacity_review(self.path, self.digest)
+        original = json.loads(self.path.read_bytes())
+        self.assertIs(review.profile, self.profile)
+        self.assertEqual((review.project, review.plan), (self.target, original["plan"]))
+        # The whole receipt, in order: a release records it and is verified against it.
+        self.assertEqual(
+            list(review.receipt().items()),
+            [
+                ("profile", self.profile.name),
+                ("max_files", 100000),
+                ("account_id", "a" * 32),
+                (self.profile.target, self.target),
+                ("plan", original["plan"]),
+                ("verified_at", original["verified_at"]),
+                ("billing", original["billing"]),
+                ("upload_method", self.profile.upload_method),
+                ("review_sha256", self.digest),
+                (
+                    "evidence",
+                    {name: row["sha256"] for name, row in sorted(original["evidence"].items())},
+                ),
+            ],
+        )
+        self.assertNotIn(self.other.target, review.receipt())
+        self.assertIn(review.receipt()["profile"], PAID_PROFILE_NAMES)
+
+    def test_a_review_cannot_borrow_from_the_other_profile(self):
+        original = json.loads(self.path.read_bytes())
+        named = {key: value for key, value in original.items() if key != self.profile.target}
+        for mutation in (
+            {"schema_version": self.other.review_schema},
+            {"profile": self.other.name},
+            {"plan": self.other.plans[0]},
+            {"upload_method": self.other.upload_method},
+            # Both names for what is published to, and the other one alone.
+            {self.other.target: self.target},
+        ):
+            with self.subTest(mutation=mutation):
+                self.rejected({**original, **mutation})
+        self.rejected({**named, self.other.target: self.target})
+        self.rejected(named)
+        # The other profile's schema with every one of its other fields is that profile's
+        # review, not this one's.
+        swapped = {
+            **named,
+            "schema_version": self.other.review_schema,
+            "profile": self.other.name,
+            "plan": self.other.plans[0],
+            "upload_method": self.other.upload_method,
+            self.other.target: "fictional-name",
+        }
+        raw = json.dumps(swapped).encode()
+        self.path.write_bytes(raw)
+        review = read_capacity_review(self.path, hashlib.sha256(raw).hexdigest())
+        self.assertIs(review.profile, self.other)
+        for schema in ([], None, "capacity-review-1"):
+            with self.subTest(schema=schema):
+                self.rejected({**original, "schema_version": schema})
+        raw = json.dumps([original]).encode()
+        self.path.write_bytes(raw)
+        with self.assertRaisesRegex(ValueError, "Invalid paid capacity review"):
+            read_capacity_review(self.path, hashlib.sha256(raw).hexdigest())
 
     def test_staging_binds_evidence_and_excludes_unrelated_private_files(self):
         (self.root / "unrelated.json").write_text("private")
@@ -72,7 +156,8 @@ class PublicationCapacityTests(unittest.TestCase):
             {"plan": []},
             {"profile": "unlimited"},
             {"account_id": "unknown"},
-            {"project": "../production"},
+            {self.profile.target: "../production"},
+            {"plan": "free"},
             {"upload_method": "dashboard"},
             {"billing": {"amount": float("inf"), "currency": "USD", "interval": "month"}},
             {"billing": {"amount": 25, "currency": "USD", "interval": []}},
@@ -84,9 +169,27 @@ class PublicationCapacityTests(unittest.TestCase):
             self.path.write_bytes(raw)
             with self.subTest(mutation=mutation), self.assertRaises(ValueError):
                 read_capacity_review(self.path, hashlib.sha256(raw).hexdigest())
-        raw = (
-            json.dumps(original).replace('"plan": "pro"', '"plan": "free", "plan": "pro"').encode()
-        )
+        plan = '"plan": "' + original["plan"] + '"'
+        self.assertIn(plan, json.dumps(original))
+        raw = json.dumps(original).replace(plan, '"plan": "free", ' + plan).encode()
         self.path.write_bytes(raw)
         with self.assertRaisesRegex(ValueError, "Duplicate"):
             read_capacity_review(self.path, hashlib.sha256(raw).hexdigest())
+
+
+class WorkerPublicationCapacityTests(PublicationCapacityTests):
+    worker = True
+    profile, other = WORKERS_PAID, PAGES_PAID
+    target = "fictional-site"
+
+    def test_a_worker_is_named_as_cloudflare_names_one(self):
+        original = json.loads(self.path.read_bytes())
+        for name in ("a", "maimai-party-site", "a" * 63, "0-0"):
+            raw = json.dumps({**original, "worker": name}).encode()
+            self.path.write_bytes(raw)
+            with self.subTest(name=name):
+                review = read_capacity_review(self.path, hashlib.sha256(raw).hexdigest())
+                self.assertEqual(review.receipt()["worker"], name)
+        for name in ("", "-site", "site-", "Site", "my_site", "a" * 64, "site\n", None, 7):
+            with self.subTest(name=name):
+                self.rejected({**original, "worker": name})
