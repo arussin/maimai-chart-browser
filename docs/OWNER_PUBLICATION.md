@@ -112,6 +112,73 @@ After preparation, upload `public` as a preview with the reviewed Wrangler,
 check it, and publish to production only with the owner's approval. Record the
 deployment in `deployment.json` beside `preparation.json`.
 
+### Staging site
+
+`scripts/prepare_staging_site.py` assembles the complete site for the staging
+Worker, `maimai-party-site-staging`. It is not a release tool, and nothing it
+writes is ever published to production or recorded in `deployment.json`. It
+follows `prepare_interface_release.py` step for step, over a release folder,
+and keeps every path that folder has; the base may be a production release or
+an earlier staging site. It reads no hosting check and nothing from the
+network. The site differs from a release of the same source in three things:
+
+- the browser files are the staging build, from `node build.mjs
+  --staging-output` in a prepared `web` workspace of the same source (see
+  `usage-worker/README.md`). Every page this source generates is generated
+  with it, since each page names its browser entry and the files it preloads;
+  no page is edited afterwards;
+- no generated page allows Cloudflare Web Analytics;
+- `_headers` answers every file with `X-Robots-Tag: noindex`, in its rule for
+  every path, so the hostname and the Worker's version addresses are all
+  covered.
+
+Before anything is written, the staging build's folder is checked:
+
+- it holds the graph its manifest names, each file with the recorded hash,
+  the build's receipt, and nothing else;
+- the receipt is the one a staging build writes, and every file it lists as
+  what the build was made from (the build's own files, the package and
+  compiler configuration, the dependency lock, each source file the compiler
+  read) is the file the source being built has.
+  A build made before any of them changed, or in another checkout, is refused;
+- read from the bytes: the hosted entry is not the packaged production entry
+  and names the staging origin, and everything outside the hosted graph (the
+  offline entry, the recovery helper, the list of replaced files) is as
+  packaged.
+
+This catches a stale or mixed-up build. It is not proof against someone who
+edits the build's folder and its receipt together.
+
+```powershell
+python -B -m scripts.prepare_staging_site --source SOURCE --expected-commit COMMIT --base-release RELEASE --base-commit BASE_COMMIT --staging-browser STAGING_BUILD --release NEW_FOLDER --compatibility-date DATE --release-date YYYY-MM-DD
+```
+
+It writes `public`, `planner-input` (with the staging build's receipt),
+`inventory.json.gz`, `preparation.json` (schema `maimai-staging-site-1`) and
+`worker.jsonc`, the configuration `scripts/site_worker.py` gives every site
+Worker, naming the staging Worker and this folder. Uploading the folder is a
+change to the account and is not this tool's.
+
+- A page the base holds and the source no longer generates is kept as the
+  base has it, like every other path. If such a page starts the app, it
+  starts the base's browser, not the staging build: behind Access that
+  browser cannot read the data, and a production page keeps the Web
+  Analytics allowance. The tool then stops, after it has planned and before
+  it writes the site, unless `--allow-base-app-pages` says to keep them so.
+  `preparation.json` counts kept pages under `pages` and names the first
+  twenty that start the app. The release live on December 1, 2026 has none.
+- `_headers` may differ from the base's by the one `noindex` line (from a
+  production base) or not at all (from a staging base). Any other difference
+  needs `--allow-headers-change`, as in a release, and is recorded as a diff.
+- `--allow-redirects-change` and `--allow-invitation-change` mean what they
+  mean for an interface release, for the staging site only.
+
+A production release cannot be built on a staging site. `baseline`, which both
+prepare tools and the driver read a release folder through, refuses a folder
+that holds the staging build's receipt in `planner-input` or whose
+`preparation.json` has the staging schema, and the library refuses a planner
+with that receipt the Web Analytics allowance.
+
 ### Offline release driver
 
 Use `python -B -m scripts.release_driver` with `PYTHONPATH=<source>/src;<source>`.
