@@ -75,9 +75,10 @@ REQUIRED_INPUTS = (
     "web/tsconfig.json",
     "web/src/browser-entry.ts",
     "web/src/usage-staging.ts",
-    # The two transports the staging profile rewrites.
+    # The requests for the site's own files and usage path that the staging profile rewrites.
     "web/src/usage-client.ts",
     "web/src/runtime/verified-data.ts",
+    "web/src/views/score-export-canvas.ts",
 )
 PRODUCTION_ONLY_INPUT = "web/src/usage.ts"
 NOT_A_STAGING_RECEIPT = (
