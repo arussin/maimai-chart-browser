@@ -35,7 +35,7 @@ declare global {
   }
 }
 export function createUsageForOrigin(
-  origin: 'https://maimai.party' | 'https://maimai-party-staging.pages.dev',
+  origin: 'https://maimai.party' | 'https://staging.maimai.party',
 ): UsageAPI {
   let enabled = window.maimaiUsageEnabled !== false,
     suspended = 0,

@@ -45,7 +45,7 @@ test(
       const raw = await readFile(join(output, 'browser-assets.json'));
       const manifest = JSON.parse(raw);
       const receipt = JSON.parse(await readFile(join(output, 'staging-build.json')));
-      assert.equal(receipt.usage_origin, 'https://maimai-party-staging.pages.dev');
+      assert.equal(receipt.usage_origin, 'https://staging.maimai.party');
       assert.equal(receipt.shared_entry, 'web/src/browser-entry.ts');
       assert.equal(receipt.usage_adapter, 'web/src/usage-staging.ts');
       assert.equal(receipt.public_request_credentials, 'same-origin');
@@ -71,7 +71,7 @@ test(
         assert.equal(bytes.length, expected.bytes);
       }
       const hosted = (await readFile(join(output, manifest.entries.hosted))).toString();
-      assert.ok(hosted.includes('https://maimai-party-staging.pages.dev'));
+      assert.ok(hosted.includes('https://staging.maimai.party'));
       // Static snapshot manifest is enough to prove neither existing bundle was overwritten.
       assert.deepEqual(await productionInventory(), before);
       assert.notEqual(run(output).status, 0);

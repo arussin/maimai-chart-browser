@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
 import { moduleSource, evaluateModule } from './module.mjs';
 
-const origin = 'https://maimai-party-staging.pages.dev';
+const origin = 'https://staging.maimai.party';
 for (const staging of [false, true]) {
   test(`public reader ${staging ? 'staging' : 'production'} credentials are erased build literals`, async () => {
     const source = await moduleSource('runtime/verified-data', { staging });

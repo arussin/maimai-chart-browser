@@ -146,7 +146,7 @@ test('privacy and protocol gates run before any limiter access; staging bypasses
  assert.equal((await worker.fetch(req(),{...{USAGE_DB:db,USAGE_ENABLED:'false'},get USAGE_LIMITER(){throw Error('must not access');}})).status,204);
  for(const [opts,status] of [[{url:'https://other.invalid/__usage'},404],[{method:'GET'},405],[{headers:{Origin:'https://other.invalid'}},400],[{headers:{'Content-Type':'text/plain'}},400]])
   assert.equal((await worker.fetch(req(undefined,opts),env)).status,status);
- const origin='https://maimai-party-staging.pages.dev';
+ const origin='https://staging.maimai.party';
  const request=req(undefined,{url:origin+'/__usage',headers:{Origin:origin}});request.headers.delete('CF-Connecting-IP');
  const response=await staging.fetch(request,env);
  assert.equal(response.status,204);assert.equal(response.headers.get('X-Maimai-Usage-Receipt'),'stored');
@@ -372,7 +372,7 @@ test('stream limits ignore forged length and reject malformed bytes before any d
 
 
 test('staging and production origins cannot cross their collector boundary',async()=>{
- const origin='https://maimai-party-staging.pages.dev';
+ const origin='https://staging.maimai.party';
  const stageRequest=()=>req(undefined,{url:origin+'/__usage',headers:{Origin:origin}});
  const prior=await db.prepare('SELECT SUM(count) AS n FROM usage_daily').first();
  await stageDB.prepare('DELETE FROM usage_daily').run();
