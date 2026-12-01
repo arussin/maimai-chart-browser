@@ -72,8 +72,10 @@ IMMUTABLE = (*DATA, "browser/", "browser-resources/")
 # _redirects is guarded separately: its hand-kept lines are preserved by release_redirects,
 # and any change to the file needs --allow-redirects-change.
 PRESERVED = ("manifest.json", "permalinks.json", "robots.txt")
-# The staging browser build's own receipt. A staging site keeps it in planner-input.
+# What marks a staging site (``prepare_staging_site.py``): the staging browser build's
+# own receipt in its planner input, and the schema of its record.
 STAGING_BROWSER_RECEIPT = "staging-build.json"
+STAGING_SITE_SCHEMA = "maimai-staging-site-1"
 BRAND_INPUTS = ("favicon.ico", "og-image.png")
 SHELL_INPUTS = (
     "challenge-review.html",
@@ -229,12 +231,25 @@ def bind_source(expected_commit):
         )
 
 
+def is_staging_site(base):
+    """Whether a release folder is a staging site. Either mark is enough, so a folder
+    that has lost one of them is still known for what it is."""
+    marker = base / "planner-input" / STAGING_BROWSER_RECEIPT
+    if marker.exists() or marker.is_symlink():
+        return True
+    record = base / "preparation.json"
+    if not record.exists() and not record.is_symlink():
+        return False
+    value = read(record)
+    return isinstance(value, dict) and value.get("schema") == STAGING_SITE_SCHEMA
+
+
 def baseline(base, *, staging=False):
     """The previous release's full inventory, verified against its files on disk. A
     staging site (``prepare_staging_site.py``) is a base for another staging site only:
     its pages, browser files and ``_headers`` are not production's."""
     require(
-        staging or not (base / "planner-input" / STAGING_BROWSER_RECEIPT).exists(),
+        staging or not is_staging_site(base),
         "The base is a staging site; a production release is built on a production release",
     )
     for candidate in (base / "inventory.json.gz", base / "review" / "inventory.json.gz"):

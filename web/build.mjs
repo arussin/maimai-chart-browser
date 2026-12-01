@@ -195,11 +195,29 @@ if (staging) {
     inputs.includes(resolve(base, 'src/usage.ts'))
   )
     throw Error('Staging build did not select its exclusive usage adapter');
+  // What this build was made from, for the tool that assembles a site with it: the
+  // build's own files, the dependency lock, and every file of the checkout the compiler
+  // read. Dependencies are covered by the lock and are not listed.
+  const made = new Map();
+  for (const path of [
+    ...['build.mjs', 'build-graph.mjs', 'staging-profile.mjs', 'package-lock.json'].map((name) =>
+      resolve(base, name),
+    ),
+    ...[hosted, offline]
+      .flatMap((result) => Object.keys(result.metafile.inputs))
+      .map((path) => resolve(path)),
+  ]) {
+    const name = relative(root, path).replaceAll('\\', '/');
+    if (name.split('/').includes('node_modules')) continue;
+    if (isAbsolute(name) || name.startsWith('../'))
+      throw Error('Staging build read a file outside the checkout: ' + path);
+    made.set(name, digest(await readFile(path)).sha256);
+  }
   await output(
     resolve(assets, 'staging-build.json'),
     JSON.stringify(
       {
-        schema_version: 'maimai-staging-browser-1',
+        schema_version: 'maimai-staging-browser-2',
         usage_origin: 'https://staging.maimai.party',
         production_manifest_sha256: digest(
           await readFile(resolve(productionAssets, 'browser-assets.json')),
@@ -210,6 +228,7 @@ if (staging) {
         public_request_credentials: 'same-origin',
         offline_request_credentials: 'omit',
         shared_entry: 'web/src/browser-entry.ts',
+        inputs: Object.fromEntries([...made].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
       },
       null,
       2,

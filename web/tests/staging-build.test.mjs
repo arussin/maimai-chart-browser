@@ -50,6 +50,30 @@ test(
       assert.equal(receipt.usage_adapter, 'web/src/usage-staging.ts');
       assert.equal(receipt.public_request_credentials, 'same-origin');
       assert.equal(receipt.offline_request_credentials, 'omit');
+      // The receipt lists the files of this checkout the build was made from, so that a
+      // site is never assembled with a build from other source. Dependencies are not
+      // listed; the lock is.
+      assert.equal(receipt.schema_version, 'maimai-staging-browser-2');
+      const made = Object.keys(receipt.inputs);
+      assert.deepEqual(made, [...made].sort());
+      for (const name of [
+        'web/build.mjs',
+        'web/build-graph.mjs',
+        'web/staging-profile.mjs',
+        'web/package-lock.json',
+        'web/src/browser-entry.ts',
+        'web/src/browser-offline.ts',
+        'web/src/usage-staging.ts',
+        'web/src/usage-client.ts',
+        'web/src/runtime/verified-data.ts',
+      ])
+        assert.ok(made.includes(name), name);
+      assert.ok(!made.includes('web/src/usage.ts'));
+      assert.ok(made.length > 50);
+      for (const [name, expected] of Object.entries(receipt.inputs)) {
+        assert.ok(!name.startsWith('..') && !name.split('/').includes('node_modules'), name);
+        assert.equal(hash(await readFile(join(web, '..', name))), expected, name);
+      }
       const production = JSON.parse(await readFile(join(assets, 'browser-assets.json')));
       assert.equal(manifest.entries.offline, production.entries.offline);
       assert.deepEqual(

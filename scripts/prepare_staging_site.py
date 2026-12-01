@@ -9,9 +9,12 @@ serves is what an interface release from this source would publish, with three d
   staging browser;
 * every file is answered with ``X-Robots-Tag: noindex``, on every address the site has.
 
-The pages are generated with the staging browser from the start. Nothing is patched over
-production HTML: each page names its browser entry and the files it preloads, so a page
-made for one browser cannot be turned into a page for the other afterwards.
+Every page this source generates is generated with the staging browser from the start.
+Nothing is patched over production HTML: each page names its browser entry and the files
+it preloads, so a page made for one browser cannot be turned into a page for the other
+afterwards. A page the base holds and this source no longer generates is kept as the base
+has it, as every path is; it still starts the base's browser, and the receipt counts
+such pages.
 
 This follows ``prepare_interface_release.prepare`` step for step and uses its functions,
 so the staging site is assembled over a previous release in the same way and keeps every
@@ -19,6 +22,11 @@ path that release has. It leaves out the hosting check and the live manifest: a 
 site is not built on what production serves this minute, and nothing here reads the
 account or the network. The base may be a production release or an earlier staging site.
 A production release cannot be built on a staging site: ``baseline`` refuses that.
+
+The staging build is held to the source being built: its receipt lists every file of the
+checkout it was made from, and each must be the file this source has. That catches a
+stale build or one from another checkout. It is not proof against someone who edits the
+build's folder and its receipt together.
 
 It also writes the Worker configuration for this folder, naming the staging Worker and no
 other. It never uploads, deploys or changes an account, and it removes nothing outside the
@@ -42,6 +50,7 @@ from scripts.prepare_interface_release import (
     MAX_FILE,
     PAID_FILES,
     STAGING_BROWSER_RECEIPT,
+    STAGING_SITE_SCHEMA,
     checked,
     encoded,
     fingerprint,
@@ -52,14 +61,26 @@ from scripts.prepare_interface_release import (
     sha,
 )
 
-SCHEMA = "maimai-staging-site-1"
 STAGING_ORIGIN = "https://staging.maimai.party"
 STAGING_WORKER = "maimai-party-site-staging"
 NOINDEX = "  X-Robots-Tag: noindex"
+# A staging build is made from these at least, and never from production's usage adapter.
+REQUIRED_INPUTS = (
+    "web/build.mjs",
+    "web/build-graph.mjs",
+    "web/staging-profile.mjs",
+    "web/package-lock.json",
+    "web/src/browser-entry.ts",
+    "web/src/usage-staging.ts",
+)
+PRODUCTION_ONLY_INPUT = "web/src/usage.ts"
+NOT_A_STAGING_RECEIPT = (
+    "The staging build's receipt is not the one a staging build of this source writes"
+)
 # Kept as lines of the receipt, so that whoever reads it knows what this folder is not.
 DIFFERENCES = (
     "browser files from the staging build; usage counts go to the staging collector",
-    "no allowance for Cloudflare Web Analytics in any page",
+    "no allowance for Cloudflare Web Analytics in any generated page",
     "X-Robots-Tag: noindex on every file",
 )
 
@@ -76,9 +97,14 @@ def require_own_library():
 
 
 def staging_browser(folder):
-    """The staging build, verified: every file against its manifest, the build's own
-    receipt against this source's packaged production graph, and nothing else in the
-    folder. Returns the graph, its files by published name, and the receipt's bytes."""
+    """The staging build, verified before anything is written. Returns the graph, its
+    files by published name, and the receipt's bytes.
+
+    Held to its manifest: every file, and nothing else in the folder but the receipt.
+    Held to this source: the receipt lists the files of the checkout the build was made
+    from, and each is the file the source being built has. Held to what a staging build
+    is, read from the bytes: another hosted entry than the packaged one, which names the
+    staging origin, and everything outside the hosted graph as packaged."""
     from maimai_intelligence.browser_bundle import browser_assets, read_browser_assets
 
     names = tool.files(checked(folder))
@@ -92,34 +118,54 @@ def staging_browser(folder):
         set(names) == set(assets) | {STAGING_BROWSER_RECEIPT},
         "The staging build folder holds something other than its graph and its receipt",
     )
-    packaged = browser_assets()[1]["browser-assets.json"]
-    receipt = raw_file(names[STAGING_BROWSER_RECEIPT], 64 * 1024)
+    packaged_graph, packaged = browser_assets()
+    receipt = raw_file(names[STAGING_BROWSER_RECEIPT], 1024**2)
+    stated = json.loads(receipt.decode("utf-8"))
+    require(isinstance(stated, dict), NOT_A_STAGING_RECEIPT)
+    inputs = stated.pop("inputs", None)
     require(
-        json.loads(receipt.decode("utf-8"))
+        stated
         == {
-            "schema_version": "maimai-staging-browser-1",
+            "schema_version": "maimai-staging-browser-2",
             "usage_origin": STAGING_ORIGIN,
-            "production_manifest_sha256": sha(packaged),
+            "production_manifest_sha256": sha(packaged["browser-assets.json"]),
             "staging_manifest_sha256": sha(assets["browser-assets.json"]),
             "usage_adapter": "web/src/usage-staging.ts",
             "public_request_credentials": "same-origin",
             "offline_request_credentials": "omit",
             "shared_entry": "web/src/browser-entry.ts",
         },
-        "The staging build's receipt is not the one a staging build of this source writes",
+        NOT_A_STAGING_RECEIPT,
     )
-    # The receipt is the build's own word. These two are read from the bytes themselves.
     require(
-        graph["entries"]["hosted"] not in browser_assets()[0]["assets"],
+        isinstance(inputs, dict)
+        and set(REQUIRED_INPUTS) <= set(inputs)
+        and PRODUCTION_ONLY_INPUT not in inputs,
+        "The staging build's receipt does not list what a staging build is made from",
+    )
+    for name, digest in inputs.items():
+        path = checked(tool.SOURCE / tool.relative(name))
+        require(
+            path.is_relative_to(tool.SOURCE) and path.is_file() and sha(raw_file(path)) == digest,
+            "The staging build was made from other source than the one being built: " + name,
+        )
+    entry, packaged_entry = graph["entries"]["hosted"], packaged_graph["entries"]["hosted"]
+    require(
+        entry not in packaged_graph["assets"] and assets[entry] != packaged[packaged_entry],
         "The staging build's entry is the packaged production entry",
     )
     require(
-        any(
-            STAGING_ORIGIN.encode() in body
-            for name, body in assets.items()
-            if name.startswith("browser/")
-        ),
-        "No file of the staging build names the staging origin",
+        STAGING_ORIGIN.encode() in assets[entry],
+        "The staging build's entry does not name the staging origin",
+    )
+    offline, recovery = graph["entries"]["offline"], graph.get("recoveryPagination")
+    require(
+        offline == packaged_graph["entries"]["offline"]
+        and assets[offline] == packaged[offline]
+        and recovery == packaged_graph.get("recoveryPagination")
+        and (recovery is None or assets[recovery] == packaged[recovery])
+        and graph["replaces"] == packaged_graph["replaces"],
+        "The staging build differs from the packaged build outside the hosted graph",
     )
     return graph, assets, receipt
 
@@ -159,7 +205,7 @@ def noindex_everywhere(raw):
     require(len(rules) == 1, "Expected one rule for every path in _headers")
     at = rules[0] + 1
     for line in lines[at:]:
-        if not line.startswith(" "):
+        if line[:1] not in (" ", "\t"):
             break
         require(
             not line.strip().lower().startswith("x-robots-tag"),
@@ -167,6 +213,10 @@ def noindex_everywhere(raw):
         )
     lines.insert(at, NOINDEX)
     return "\n".join(lines).encode()
+
+
+def starts_the_app(body):
+    return b"data-maimai-browser" in body
 
 
 def prepare(args):
@@ -187,8 +237,10 @@ def prepare(args):
     require(release.parent.is_dir(), "Release parent folder is missing")
     tool.bind_source(args.expected_commit)
     require_own_library()
-    prior, prior_inventory_sha, manifest = tool.baseline(base, staging=True)
+    # The small input first: a wrong build stops here, before the base is read whole.
     graph, browser, browser_receipt = staging_browser(args.staging_browser)
+    prior, prior_inventory_sha, manifest = tool.baseline(base, staging=True)
+    base_is_staging = tool.is_staging_site(base)
     planner_rows = tool.inventory(base / "planner-input")
     total_prior = sum(row["bytes"] for row in prior.values())
     require(
@@ -261,14 +313,27 @@ def prepare(args):
     if redirects is not None:
         pending["_redirects"] = redirects
     pending["_headers"] = noindex_everywhere(pending["_headers"])
+    # Without the opt-in, _headers may differ from the base's in the one line that makes
+    # it staging's: none from a staging base, that line from a production base.
+    base_headers = raw_file(base / "public" / "_headers") if "_headers" in prior else None
+    headers_as_expected = base_headers is not None and pending["_headers"] == (
+        base_headers if base_is_staging else noindex_everywhere(base_headers)
+    )
     # What makes this a staging site, read back from what will be written.
     entry = graph["entries"]["hosted"]
     require(
         pending["browser-assets.json"] == browser["browser-assets.json"]
-        and json.loads(pending["browser-resources.json"])["entry"]["path"] == entry
-        and entry.encode() in pending["index.html"],
+        and json.loads(pending["browser-resources.json"])["entry"]["path"] == entry,
         "The site is not bound to the staging browser",
     )
+    generated_pages = [name for name in pending if name.endswith(".html")]
+    started = [name for name in generated_pages if starts_the_app(pending[name])]
+    require("index.html" in started, "The home page does not start the app")
+    for name in started:
+        require(
+            entry.encode() in pending[name],
+            "A generated page does not start the staging browser: " + name,
+        )
     require(
         not any(
             b"cloudflareinsights" in body
@@ -281,8 +346,7 @@ def prepare(args):
         pending,
         prior,
         base / "public",
-        # Staging's _headers always differs from production's by the one line above.
-        allow_headers_change=True,
+        allow_headers_change=args.allow_headers_change or headers_as_expected,
         release_date=args.release_date,
         allow_redirects_change=args.allow_redirects_change,
     )
@@ -295,6 +359,12 @@ def prepare(args):
     require(max(row["bytes"] for row in rows.values()) <= MAX_FILE, "Per-file limit exceeded")
     require(len(rows) <= PAID_FILES, "File limit exceeded")
     tool.require_publishable(rows)
+    # Pages the base holds and this source does not generate are kept as they are, like
+    # every path. Those that start the app start the base's browser, not this build.
+    kept_pages = sorted(name for name in prior if name.endswith(".html") and name not in pending)
+    kept_starting = [
+        name for name in kept_pages if starts_the_app(raw_file(base / "public" / name))
+    ]
     tool.bind_source(args.expected_commit)
     tool.materialize(release / "public", rows, delta, base / "public")
     tool.verify(release / "public", rows)
@@ -316,7 +386,7 @@ def prepare(args):
         return {kind: len(found) for kind, found in tool.files_by_kind(names).items()}
 
     receipt = {
-        "schema": SCHEMA,
+        "schema": STAGING_SITE_SCHEMA,
         "status": "complete_verified_not_deployed",
         "published": False,
         "worker": STAGING_WORKER,
@@ -328,13 +398,22 @@ def prepare(args):
         "base_release": str(base),
         "base_commit": args.base_commit,
         "base_inventory_sha256": prior_inventory_sha,
-        "base_is_a_staging_site": (base / "planner-input" / STAGING_BROWSER_RECEIPT).exists(),
+        "base_is_a_staging_site": base_is_staging,
         "staging_browser": {
-            "receipt": json.loads(browser_receipt.decode("utf-8")),
             "receipt_sha256": sha(browser_receipt),
+            "manifest_sha256": sha(browser["browser-assets.json"]),
             "entry": entry,
             "files": sum(1 for name in browser if name.startswith("browser/")),
+            "source_files_checked": len(json.loads(browser_receipt.decode("utf-8"))["inputs"]),
         },
+        "pages": {
+            "generated": len(generated_pages),
+            "generated_starting_the_staging_browser": len(started),
+            "kept_from_the_base_without_regeneration": len(kept_pages),
+            "of_those_starting_the_base_browser": len(kept_starting),
+            "first_of_those": kept_starting[:20],
+        },
+        "headers_differ_from_the_base_only_by_noindex": headers_as_expected,
         "worker_configuration_sha256": sha(configuration.encode("utf-8")),
         "inventory_sha256": sha(inventory_raw),
         "files": len(rows),
@@ -378,13 +457,14 @@ def prepare(args):
             "added_pages",
             "changed_other",
             "added_other",
+            "pages",
             "inventory_sha256",
         )
     }
     print(json.dumps({**shown, "warnings": receipt["limits"]["headroom"]["warnings"]}, indent=1))
 
 
-def main():
+def arguments(argv=None):
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n", 1)[0])
     parser.add_argument(
         "--source", type=Path, required=True, help="Clean checkout of the commit being built"
@@ -413,6 +493,11 @@ def main():
     )
     parser.add_argument("--allow-invitation-change", action="store_true")
     parser.add_argument(
+        "--allow-headers-change",
+        action="store_true",
+        help="Permit a recorded _headers diff beyond the one noindex line that staging adds",
+    )
+    parser.add_argument(
         "--allow-redirects-change",
         action="store_true",
         help="As for an interface release: permits a _redirects diff, and adds the generated "
@@ -422,7 +507,11 @@ def main():
         "--release-date", help="Explicit YYYY-MM-DD; required whenever any sitemap changes"
     )
     parser.add_argument("--git", default="git")
-    args = parser.parse_args()
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    args = arguments(argv)
     tool.GIT, tool.SOURCE = args.git, checked(args.source)
     prepare(args)
 

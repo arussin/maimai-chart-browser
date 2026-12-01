@@ -246,7 +246,11 @@ usage transport literals from `omit` to `same-origin`. Each replacement is bound
 to its exact module path and refuses a missing or duplicated literal. No private
 import or payment transport is changed. Production and offline compiler inputs
 remain unchanged; `node build.mjs --check` must still match every packaged byte. `staging-build.json` binds its manifest to the packaged
-production manifest and records the fixed staging origin. Production assets,
+production manifest and records the fixed staging origin. It also lists, each with
+its SHA-256, the files of the checkout the build was made from: the build's own
+files, the dependency lock and every source file the compiler read. With that list
+`scripts/prepare_staging_site.py` refuses a build made from other source than the
+one it is assembling. Production assets,
 compatibility assets and manifests are untouched. This is a browser runtime
 artifact for the separately prepared complete staging site, not a deployment or
 a complete site upload by itself. Keep the receipt outside public site assets.
