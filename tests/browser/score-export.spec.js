@@ -293,6 +293,40 @@ test('export canvas and artwork stay unloaded until Generate and unused partners
   expect(requested.filter(path=>path.includes('/score-export-partner-'))).toEqual([]);
 });
 
+test('a renderer that failed to load is asked for again under a new address and then works without a reload',async({page})=>{
+  // A browser remembers a failed module address for the life of the page, so the plain
+  // import would fail again without a request. The retry names the same file with a query.
+  // The first failure is the one a site between two versions gives: a "not found" page that
+  // the browser is told to keep for a year. The second is a request that never arrives.
+  const asked=[],paths=new Set();let answer='not-found';
+  await page.route(/\/score-export-canvas-[^/?]+\.js(\?[^/]*)?$/,route=>{
+    const url=new URL(route.request().url());
+    asked.push(url.search);paths.add(url.pathname);
+    if(answer==='not-found')return route.fulfill({status:404,contentType:'text/html',headers:{'Cache-Control':'public, max-age=31536000, immutable'},body:'<!doctype html><title>Not found</title>'});
+    return answer==='lost'?route.abort():route.continue();
+  });
+  await boot(page);await importData(page,await fixture(page));
+  await page.locator('#player-export-best50').click();await expect(dialog(page)).toBeVisible();
+  await page.locator('#player-export-generate').click();
+  await expect(page.locator('#player-export-status')).toContainText('could not be created');
+  expect(asked).toEqual(['']);
+  answer='lost';
+  await page.locator('#player-export-generate').click();
+  await expect.poll(()=>asked).toEqual(['','?retry=1']);
+  await expect(page.locator('#player-export-status')).toContainText('could not be created');
+  answer='there';
+  const address=page.url();
+  await generate(page);
+  expect(asked).toEqual(['','?retry=1','?retry=2']);
+  // Every try named the same file beside the application, and the page was not reloaded.
+  expect([...paths]).toHaveLength(1);
+  expect([...paths][0]).toMatch(/\/browser\/score-export-canvas-[A-Z0-9]+\.js$/);
+  expect(page.url()).toBe(address);
+  // The module that loaded keeps its address: another image asks for nothing new.
+  await generate(page);
+  expect(asked).toEqual(['','?retry=1','?retry=2']);
+});
+
 test('an import without version evidence requires a choice and changing version discards the previous preview',async({page})=>{
   await boot(page);await importData(page,await fixture(page,{version:false}));
   await page.locator('#player-export-best50').click();
