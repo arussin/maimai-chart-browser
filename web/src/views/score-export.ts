@@ -15,6 +15,7 @@ import type { ScoreExportKind, ScoreExportUsageArguments } from '../usage-contra
 import type { DiagnosticSink, Reason, Outcome } from '../diagnostic-contract';
 import { beginDiagnostic } from '../runtime/operation-diagnostics';
 import { DiagnosticError } from '../runtime/diagnostic-error';
+import { retryableImport } from '../runtime/retry-import';
 
 interface ExportPorts {
   root: HTMLElement;
@@ -438,9 +439,11 @@ export function createScoreExporter(ports: ExportPorts) {
     },
   };
 }
+// The message asks the player to try again, so a second try has to be able to work.
+const importRenderer = retryableImport(() => import('./score-export-canvas'));
 async function loadRenderer() {
   try {
-    return await import('./score-export-canvas');
+    return await importRenderer();
   } catch {
     throw new DiagnosticError(
       'The image could not be created. Please try again.',
