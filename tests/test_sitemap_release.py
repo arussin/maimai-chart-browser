@@ -17,6 +17,72 @@ from tests.lab_fixture import write_package
 
 
 class SitemapReleaseTests(unittest.TestCase):
+    def test_beacon_addition_and_rotation_preserve_localized_dates(self):
+        from maimai_intelligence.sitemap_dates import page_content
+        from maimai_intelligence.web_analytics import beacon_tag
+
+        source = self.build("first")
+        original = plan_public_release(
+            source, preserve_web_analytics=True, release_date="2026-11-22"
+        )
+        previous = self.root / "previous"
+        original.write_to(previous)
+        added = plan_public_release(
+            source,
+            previous_public=previous,
+            preserve_web_analytics=True,
+            web_analytics_token="0" * 32,
+            release_date="2026-12-04",
+        )
+        next_base = self.root / "tagged"
+        added.write_to(next_base)
+        rotated = plan_public_release(
+            source,
+            previous_public=next_base,
+            preserve_web_analytics=True,
+            web_analytics_token="1" * 32,
+            release_date="2026-12-05",
+        )
+        rotated_base = self.root / "rotated"
+        rotated.write_to(rotated_base)
+        removed = plan_public_release(
+            source,
+            previous_public=rotated_base,
+            preserve_web_analytics=True,
+            release_date="2026-12-06",
+        )
+        for name, raw in original.assets.items():
+            if name in {f"sitemap-{locale}.xml" for locale in ("en", "ja", "ko", "zh-hans", "id")}:
+                self.assertEqual(raw, added.assets[name], name)
+                self.assertEqual(raw, rotated.assets[name], name)
+                self.assertEqual(raw, removed.assets[name], name)
+        for plan, date in (
+            (original, "2026-11-22"),
+            (added, "2026-12-04"),
+            (rotated, "2026-12-05"),
+            (removed, "2026-12-06"),
+        ):
+            for name in ("sitemap-pages.xml", "sitemap.xml"):
+                self.assertIn(("<lastmod>" + date + "</lastmod>").encode(), plan.assets[name])
+        for plan in (added, rotated, removed):
+            self.assertNotEqual(
+                original.assets["sitemap-pages.xml"], plan.assets["sitemap-pages.xml"]
+            )
+        for record in original.prepared_seo.emitted_routes:
+            name = record.filename
+            raw = original.assets[name]
+            self.assertEqual(page_content(name, raw), page_content(name, added.assets[name]))
+            self.assertEqual(page_content(name, raw), page_content(name, removed.assets[name]))
+            self.assertNotEqual(
+                page_content(name, raw),
+                page_content(name, added.assets[name].replace(b"</main>", b"Real change</main>")),
+            )
+            altered = beacon_tag("0" * 32).replace(b"></script>", b">changed</script>")
+            self.assertNotEqual(
+                page_content(name, raw),
+                page_content(name, raw.replace(b"</body>", altered + b"</body>")),
+            )
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)

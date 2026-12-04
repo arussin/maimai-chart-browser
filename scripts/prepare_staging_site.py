@@ -262,7 +262,7 @@ def prepare(args):
     require_own_library()
     # The small input first: a wrong build stops here, before the base is read whole.
     graph, browser, browser_receipt = staging_browser(args.staging_browser)
-    prior, prior_inventory_sha, manifest = tool.baseline(base, staging=True)
+    prior, prior_inventory_sha, manifest, _ = tool.baseline(base, staging=True)
     base_is_staging = tool.is_staging_site(base)
     planner_rows = tool.inventory(base / "planner-input")
     total_prior = sum(row["bytes"] for row in prior.values())
@@ -399,6 +399,16 @@ def prepare(args):
         "the base's browser. Pass --allow-base-app-pages to keep them so. First: "
         + "".join(kept_starting[:1]),
     )
+    from maimai_intelligence.web_analytics import verify_pages
+
+    web_analytics = verify_pages(
+        rows,
+        lambda name: pending[name] if name in pending else raw_file(base / "public" / name),
+        None,
+        # Without the option nothing is let through as kept: every page, the base's
+        # included, must then be untagged.
+        regenerated=pending if args.allow_base_app_pages else rows,
+    )
     tool.bind_source(args.expected_commit)
     tool.materialize(release / "public", rows, delta, base / "public")
     tool.verify(release / "public", rows)
@@ -420,6 +430,7 @@ def prepare(args):
         return {kind: len(found) for kind, found in tool.files_by_kind(names).items()}
 
     receipt = {
+        "web_analytics": web_analytics,
         "schema": STAGING_SITE_SCHEMA,
         "status": "complete_verified_not_deployed",
         "published": False,

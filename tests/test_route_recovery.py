@@ -119,6 +119,67 @@ class RouteRecoveryTests(unittest.TestCase):
         )
         return replace(prepared, assets=assets, emitted_routes=records)
 
+    def test_only_the_approved_beacon_is_accepted_and_discarded(self):
+        from maimai_intelligence.web_analytics import beacon_tag
+
+        tag = beacon_tag("0" * 32)
+        tagged = self.mutate_document(b"</body>", tag + b"</body>")
+        self.assertEqual(self.prepare(tagged).assets, self.prepare().assets)
+        for bad in (
+            b'<script src="https://static.cloudflareinsights.com/beacon.min.js"></script>',
+            tag.replace(b" defer", b" async"),
+            tag.replace(b" defer", b" defer defer"),
+            tag.replace(b" defer", b' defer="false"'),
+            tag.replace(b"https://static.", b"https://other."),
+            tag.replace(b"0" * 32, b"A" * 32),
+            tag.replace(b'{"token":', b'{"extra": true, "token":'),
+            tag.replace(b'{"token":', b'{"token": "bad", "token":'),
+            tag.replace(b'{"token": "' + b"0" * 32 + b'"}', b'[["token", "' + b"0" * 32 + b'"]]'),
+            tag.replace(b"></script>", b">alert(1)</script>"),
+            tag.replace(b"<script", b"<div").replace(b"</script>", b"</div>"),
+            tag + tag,
+            tag.replace(b" defer", b"  defer"),
+            tag.replace(b"></script>", b" />"),
+            b'<script src="https://static.cloudflareinsights.com/BEACON.MIN.JS"></script>',
+            b"<div>" + tag + b"</div>",
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.prepare(self.mutate_document(b"</body>", bad + b"</body>"))
+        with self.assertRaisesRegex(ValueError, "placement|directly under body"):
+            self.prepare(self.mutate_document(b"</head>", tag + b"</head>"))
+        # The recovery reader holds the release check's own boundary: the form Pages
+        # inserts, a tag that is not the last thing in the body, and another spelling of
+        # the closing tag are all refused.
+        for bad in (
+            b"<!-- Cloudflare Pages Analytics -->" + tag + b"<!-- Cloudflare Pages Analytics -->",
+            tag + b"<p></p>",
+            tag.replace(b"</script>", b"</SCRIPT>"),
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.prepare(self.mutate_document(b"</body>", bad + b"</body>"))
+
+    def test_tagged_public_plan_prepares_script_free_recovery(self):
+        import tempfile
+        from pathlib import Path
+
+        from maimai_intelligence.lab import build_lab
+        from maimai_intelligence.public_release import plan_public_release
+        from tests.lab_fixture import write_package
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            preview = root / "preview"
+            build_lab(write_package(root / "package"), preview, catalog_version="fixture-v1")
+            plan = plan_public_release(
+                preview, preserve_web_analytics=True, web_analytics_token="0" * 32
+            )
+            recovered = self.prepare(plan.prepared_seo)
+            self.assertTrue(recovered.assets)
+            for name, raw in recovered.assets.items():
+                if name.endswith(".html"):
+                    self.assertNotIn(b"<script", raw)
+                    self.assertNotIn(b"beacon.min.js", raw)
+
     def test_emitted_routes_are_exact_and_do_not_include_historical_ledger_entries(self):
         ledger = empty_permalinks()
         ledger["songs"]["absent"] = "historical-song"

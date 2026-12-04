@@ -234,6 +234,8 @@ class _StaticDocument(HTMLParser):
         self.csp = 0
         self.canonical = 0
         self.replaced_label: str | None = None
+        self.beacon_script = False
+        self.beacons = 0
 
     def handle_decl(self, decl: str) -> None:
         if decl.lower() != "doctype html":
@@ -241,7 +243,23 @@ class _StaticDocument(HTMLParser):
         self.output.append("<!doctype html>")
 
     def _checked_attributes(self, tag: str, items: list[tuple[str, str | None]]) -> Attributes:
+        from .web_analytics import approved_attributes, beacon_tag
+
         attrs = dict(items)
+        token = approved_attributes(tag, items)
+        if token is not None:
+            if (
+                self.beacons
+                or not self.stack
+                or self.stack[-1][0] != "body"
+                or self.get_starttag_text() != beacon_tag(token).decode().removesuffix("</script>")
+            ):
+                raise ValueError("Unknown Web Analytics script form or placement")
+            self.beacons += 1
+            self.beacon_script = True
+            return attrs
+        if "beacon.min.js" in (attrs.get("src") or "").lower():
+            raise ValueError("Unknown Web Analytics script needs review")
         if tag not in self._tags or len(attrs) != len(items) or set(attrs) - self._attributes:
             raise ValueError("Unknown or duplicate public markup needs review")
         if "property" in attrs and (
@@ -439,7 +457,14 @@ class _StaticDocument(HTMLParser):
         if tag not in self._void:
             self.stack.append((tag, output_tag, suppressed))
 
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "script":
+            raise ValueError("Self-closing public script needs review")
+        super().handle_startendtag(tag, attrs)
+
     def handle_endtag(self, tag: str) -> None:
+        if tag == "script":
+            self.beacon_script = False
         if not self.stack or self.stack[-1][0] != tag:
             raise ValueError("Unbalanced public document markup")
         _, output_tag, suppressed = self.stack.pop()
@@ -449,6 +474,8 @@ class _StaticDocument(HTMLParser):
             self.replaced_label = None
 
     def handle_data(self, data: str) -> None:
+        if self.beacon_script and data:
+            raise ValueError("Web Analytics script must have no inline content")
         if self.stack and self.stack[-1][2]:
             return
         if self.replaced_label is not None:
@@ -458,6 +485,11 @@ class _StaticDocument(HTMLParser):
             self.output.append(escape(data))
 
     def finish(self, raw: bytes) -> bytes:
+        from .web_analytics import page_token
+
+        # The same boundary as the release check: no tag, or the one approved tag
+        # immediately before </body>. A wrapped, moved or differently closed one stops here.
+        page_token(raw)
         self.feed(raw.decode("utf-8"))
         self.close()
         expected_links = len(self.decisions) if self.record.kind == "song" else 1

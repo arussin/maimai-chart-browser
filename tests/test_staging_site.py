@@ -111,7 +111,7 @@ def record_inventory(release):
         stream.write(gzip.compress(tool.encoded(tool.inventory(release / "public")), mtime=0))
 
 
-def production_release(root):
+def production_release(root, *, web_analytics_token=None):
     """A release folder as the production tools leave one: the public tree with the Web
     Analytics allowance and sitemap dates, the planner input and the recorded inventory."""
     preview = root / "preview"
@@ -119,7 +119,11 @@ def production_release(root):
     base = root / "base"
     base.mkdir()
     public_release.build_public_release(
-        preview, base / "public", preserve_web_analytics=True, release_date="2026-11-24"
+        preview,
+        base / "public",
+        preserve_web_analytics=True,
+        release_date="2026-11-24",
+        web_analytics_token=web_analytics_token,
     )
     manifest = tool.read(base / "public" / "manifest.json")
     entry = next(row for row in manifest["releases"] if row["version"] == manifest["default"])
@@ -129,6 +133,11 @@ def production_release(root):
     document = decode_catalog_document(source_entry, raw, integration)
     data.retain_planner_input(preview, base / "planner-input", document)
     record_inventory(base)
+    if web_analytics_token is not None:
+        tool.save(
+            base / "preparation.json",
+            {"web_analytics": tool.analytics_record(base / "public", tool.files(base / "public"))},
+        )
     return base
 
 

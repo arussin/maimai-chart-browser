@@ -27,6 +27,64 @@ It joins the source, metadata, analysis, link preparation, change report and
 verified Direct Upload stages. Ordinary interface-only releases can still reuse
 the accepted package with the commands below.
 
+## Build-time Web Analytics
+
+Both owner preparation commands below accept `--web-analytics-token <32-lowercase-hex>`.
+Supply the approved public-site value as an owner input; never commit it or default it
+in source. The corresponding driver spec field is `web_analytics_token`. The owner
+tools already select `preserve_web_analytics=True`, the required production CSP option.
+There is no new corpus-acquisition or generic CLI token option.
+
+Omitting the option inherits the base release's verified choice. Data releases carry
+the tag forward without another token input. An explicit token enables or rotates it;
+`--without-web-analytics` (driver JSON: `"without_web_analytics": true`) explicitly
+removes it from regenerated pages. The two options are mutually exclusive. A tagged
+base needs a matching preparation record. Regenerated approved pages must carry
+exactly the selected state; retained approved pages keep their bytes, with no tag or
+one valid approved tag using any valid token. Malformed, doubled or misplaced tags
+and tags outside the approved scope stop preparation. No finished page is patched.
+`preparation.json` records the choice, token digest, chosen-token page count,
+approved-page-set digest, retained approved page names and their counts (untagged,
+chosen token, other token). The driver requires the record and checks it against
+the specification and complete release inventory.
+
+The approved pages are `index.html` and all five languages' song/version pages.
+The shell is an inert template fetched as verified `.txt` data, so it receives no tag.
+Support, return, lab, 404, player-import help and recovery pages remain untagged.
+Adding or rotating the tag leaves localized sitemap dates unchanged; the home page's
+exact-byte comparison still requires an explicit release date when its tag changes.
+
+Publish the first tagged release on Pages before Worker cutover. Cloudflare states
+that enabling Pages insertion takes effect on the next deployment; its block is
+comment-wrapped, and a Worker inserts nothing. This project has not measured the
+effect of switching Pages insertion off, insertion when HTML already has a tag,
+what rollback to an earlier Pages deployment serves, or whether switching insertion
+off preserves the Web Analytics site and history.
+
+The token is the one the site already reports with: the `data-cf-beacon` value the
+production home page is served with today, which is also the Pages project's own
+site under Cloudflare's Web Analytics, and no other site listed there. Prepare the
+first tagged release with it and a release date, and publish it to a Pages
+preview first. Read the preview's served home page and one song page with the
+hosting comparison against the tagged release's own cases: matching bodies and
+no `pages-analytics-block` difference mean one tag. If Pages still adds its own
+block beside it, the owner switches the Pages setting off, confirms that
+zone-level automatic insertion is off, and the reading is repeated before
+production. Keep the Pages project.
+
+Repeat the reading after any Pages setting change, the first tagged production
+publication and any rollback, against the cases of the release then live. A
+tagged release must be served with one tag: two, or none, stop the work; tell the
+owner. An untagged release (an earlier deployment restored by a rollback, or the
+live site between a setting change and the tagged publication) is served with
+one Pages block while Pages' insertion is on, reported as a
+`pages-analytics-block` difference, and with none while it is off, when nothing
+is collected; say which was read. Do not assume a setting or rollback sequence
+guarantees either. Check CSP, successful reports and arriving dashboard
+collection, including after rollback.
+Preparation alone changes no hosting setting and authorizes no deployment.
+See [the full analytics procedure](ANALYTICS.md).
+
 ## Release tools (since November 22, 2026)
 
 Every release since November 22, 2026 has been assembled over the previous
@@ -163,7 +221,8 @@ change to the account and is not this tool's.
   base has it, like every other path. If such a page starts the app, it
   starts the base's browser, not the staging build: behind Access that
   browser cannot read the data, and a production page keeps the Web
-  Analytics allowance. The tool then stops, after it has planned and before
+  Analytics allowance and any build-time tag it has. The tool then stops, after
+  it has planned and before
   it writes the site, unless `--allow-base-app-pages` says to keep them so.
   `preparation.json` counts kept pages under `pages` and names the first
   twenty that start the app. The release live on December 1, 2026 has none.

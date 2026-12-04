@@ -228,11 +228,23 @@ def validate_spec(spec):
         }
         if kind == "interface"
         else {"git"}
-    ) | {"worker"}
+    ) | {"worker", "web_analytics_token", "without_web_analytics"}
     tool.require(
         required <= spec.keys() <= required | optional, "Missing or unknown release inputs"
     )
     spec = dict(spec)
+    from maimai_intelligence.web_analytics import validate_token
+
+    if "web_analytics_token" in spec:
+        validate_token(spec["web_analytics_token"])
+    tool.require(
+        type(spec.get("without_web_analytics", False)) is bool,
+        "without_web_analytics must be a JSON boolean",
+    )
+    tool.require(
+        not (spec.get("without_web_analytics") and "web_analytics_token" in spec),
+        "Choose a token or without_web_analytics",
+    )
     for name in ("expected_commit", *(["base_commit"] if kind == "interface" else [])):
         tool.require(re.fullmatch(r"[0-9a-f]{40}", spec[name]), "Use a full commit SHA")
     UUID(spec["base_deployment"])
@@ -337,8 +349,8 @@ def prepare(spec_path):
     )
     tool.GIT, tool.SOURCE = spec.get("git", "git"), Path(spec["source"])
     (tool if spec["kind"] == "interface" else data).prepare(args)
-    prior, _, _ = tool.baseline(Path(spec["base_release"]))
-    rows, inventory_sha, _ = tool.baseline(release)
+    prior, _, _, base_analytics = tool.baseline(Path(spec["base_release"]))
+    rows, inventory_sha, _, analytics = tool.baseline(release)
     receipt = tool.read(release / "preparation.json")
     tool.require(receipt["inventory_sha256"] == inventory_sha, "Preparation inventory mismatch")
     if worker_hosting is not None:
@@ -348,7 +360,24 @@ def prepare(spec_path):
             and same_reading(worker_hosting, receipt.get("hosting_check")),
             "The hosting check changed while the release was being prepared",
         )
+    tool.require("web_analytics" in receipt, "Preparation requires a Web Analytics record")
+    token = tool.analytics_choice(args, Path(spec["base_release"]), base_analytics)
+    tool.require(
+        analytics["enabled"] == (token is not None)
+        and analytics["token_sha256"] == (tool.sha(token.encode()) if token else None),
+        "Web Analytics choice differs from the release specification",
+    )
+    # A kept page is one this release took from its base untouched. Here both inventories
+    # are at hand, so the record's list is held to exactly that.
+    tool.require(
+        all(
+            name in prior and rows.get(name) == prior[name]
+            for name in analytics["kept_approved_pages"]
+        ),
+        "A page the Web Analytics record calls kept is not the base release's page",
+    )
     summary = summarize(Path(spec["base_release"]), release, prior, rows)
+    summary["web_analytics"] = analytics
     tool.save(release / "review-summary.json", summary)
     state = {
         "schema": SCHEMA,
@@ -412,7 +441,7 @@ def load(release):
     tool.require(
         digest(release / "review-summary.json") == state["summary_sha256"], "Review summary changed"
     )
-    rows, inventory_sha, manifest = tool.baseline(release)
+    rows, inventory_sha, manifest, _ = tool.baseline(release)
     tool.require(inventory_sha == state["inventory_sha256"], "Release inventory changed")
     if "worker" in state["spec"]:
         worker = state["spec"]["worker"]

@@ -2582,6 +2582,189 @@ class DriverGates(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing or unknown release inputs"):
             driver.validate_spec({**catalog, "allow_redirects_change": True})
 
+    def test_analytics_choice_is_validated_for_both_owner_paths(self):
+        for kind in ("interface", "catalog"):
+            spec = {**self.spec, "kind": kind}
+            if kind == "catalog":
+                del spec["base_commit"]
+                spec.update(run=str(self.root / "run"), export_artwork_source=str(self.base))
+            for options in (
+                {"web_analytics_token": "0" * 32},
+                {"without_web_analytics": True},
+                {},
+            ):
+                self.assertEqual(driver.validate_spec({**spec, **options}), {**spec, **options})
+            for options in (
+                {"web_analytics_token": None},
+                {"web_analytics_token": "A" * 32},
+                {"without_web_analytics": "yes"},
+                {"without_web_analytics": True, "web_analytics_token": "0" * 32},
+            ):
+                with self.subTest(kind=kind, options=options), self.assertRaises(ValueError):
+                    driver.validate_spec({**spec, **options})
+
+    def test_driver_binds_analytics_specification_and_page_evidence(self):
+        from maimai_intelligence.web_analytics import insert_beacon
+
+        # First enablement must also accept a pre-change base receipt with no key.
+        base_receipt = tool.read(self.base / "preparation.json")
+        del base_receipt["web_analytics"]
+        (self.base / "preparation.json").write_bytes(tool.encoded(base_receipt))
+        spec = {**self.spec, "web_analytics_token": "0" * 32}
+        tool.save(self.root / "spec.json", spec)
+
+        def prepared(args):
+            self.assertEqual(args.web_analytics_token, "0" * 32)
+            self.make_release(
+                Path(args.release), insert_beacon(b"<body></body>", args.web_analytics_token)
+            )
+            receipt = tool.read(self.release / "preparation.json")
+            receipt["web_analytics"] = tool.analytics_record(
+                self.release / "public", tool.files(self.release / "public")
+            )
+            (self.release / "preparation.json").write_bytes(tool.encoded(receipt))
+
+        with (
+            patch.object(tool, "prepare", side_effect=prepared),
+            patch.object(sys, "stdout", io.StringIO()),
+        ):
+            driver.prepare(self.root / "spec.json")
+        _, state, _, _ = driver.load(self.release)
+        self.assertEqual(state["spec"]["web_analytics_token"], "0" * 32)
+        summary = tool.read(self.release / "review-summary.json")
+        self.assertEqual(summary["web_analytics"]["tagged_pages"], 1)
+        self.assertTrue(summary["web_analytics"]["enabled"])
+        receipt = tool.read(self.release / "preparation.json")
+        receipt["web_analytics"]["enabled"] = False
+        (self.release / "preparation.json").write_bytes(tool.encoded(receipt))
+        with self.assertRaisesRegex(ValueError, "Preparation receipt changed"):
+            driver.load(self.release)
+
+    def test_driver_requires_record_and_rejects_spec_output_mismatches(self):
+        from maimai_intelligence.web_analytics import insert_beacon
+
+        for kind in ("interface", "catalog"):
+            for case, output_token, record in (
+                ("missing", None, False),
+                ("untagged", None, True),
+                ("wrong", "1" * 32, True),
+            ):
+                release = self.root / (kind + case)
+                spec = {
+                    **self.spec,
+                    "kind": kind,
+                    "release": str(release),
+                    "web_analytics_token": "0" * 32,
+                }
+                if case == "missing":
+                    # Off agrees with the base and output. Only the mandatory-record
+                    # check can reject this case; a choice mismatch cannot mask it.
+                    del spec["web_analytics_token"]
+                if kind == "catalog":
+                    del spec["base_commit"]
+                    spec.update(run=str(self.root), export_artwork_source=str(self.base))
+                path = self.root / (kind + case + ".json")
+                tool.save(path, spec)
+
+                def prepared(args, output_token=output_token, record=record):
+                    self.make_release(
+                        Path(args.release), insert_beacon(b"<body></body>", output_token)
+                    )
+                    if not record:
+                        receipt_path = Path(args.release) / "preparation.json"
+                        receipt = tool.read(receipt_path)
+                        del receipt["web_analytics"]
+                        receipt_path.write_bytes(tool.encoded(receipt))
+
+                with (
+                    self.subTest(kind=kind, case=case),
+                    patch.object(
+                        tool if kind == "interface" else driver.data,
+                        "prepare",
+                        side_effect=prepared,
+                    ),
+                    self.assertRaisesRegex(ValueError, "Web Analytics"),
+                ):
+                    driver.prepare(path)
+                self.assertFalse((release / "driver.json").exists())
+
+    def test_driver_holds_kept_pages_to_the_base_release(self):
+        """A kept page is excused from the chosen state. The driver has both inventories,
+        so a page counts as kept only if it is the base release's page, byte for byte: a
+        page this release generated cannot be passed off as kept by its record."""
+        from maimai_intelligence.web_analytics import insert_beacon
+
+        tool.save(self.root / "spec.json", {**self.spec, "web_analytics_token": "0" * 32})
+        page = "en/songs/fixture/index.html"
+
+        def prepared(args):
+            release = Path(args.release)
+            self.make_release(release, insert_beacon(b"<body></body>", "0" * 32))
+            target = release / "public" / page
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b"<body></body>")
+            rows = tool.inventory(release / "public")
+            raw = tool.encoded(rows)
+            (release / "inventory.json.gz").write_bytes(gzip.compress(raw, mtime=0))
+            receipt = tool.read(release / "preparation.json")
+            record = tool.analytics_record(release / "public", rows, regenerated=set(rows) - {page})
+            self.assertEqual(record["kept_approved_pages"], [page])
+            receipt.update(web_analytics=record, inventory_sha256=tool.sha(raw), files=len(rows))
+            (release / "preparation.json").write_bytes(tool.encoded(receipt))
+
+        with (
+            patch.object(tool, "prepare", side_effect=prepared),
+            self.assertRaisesRegex(ValueError, "calls kept is not the base release's page"),
+        ):
+            driver.prepare(self.root / "spec.json")
+        self.assertFalse((self.release / "driver.json").exists())
+
+    def test_driver_inherits_and_disables_for_both_release_kinds(self):
+        from maimai_intelligence.web_analytics import insert_beacon
+
+        tagged_base = self.root / "tagged-base"
+        self.make_release(tagged_base, insert_beacon(b"<body></body>", "0" * 32))
+        for kind in ("interface", "catalog"):
+            for disable in (False, True):
+                release = self.root / (kind + str(disable))
+                spec = {
+                    **self.spec,
+                    "kind": kind,
+                    "base_release": str(tagged_base),
+                    "release": str(release),
+                }
+                # Inheriting is saying nothing at all: neither key is in the specification.
+                if disable:
+                    spec["without_web_analytics"] = True
+                if kind == "catalog":
+                    del spec["base_commit"]
+                    spec.update(run=str(self.root), export_artwork_source=str(tagged_base))
+                path = self.root / (kind + str(disable) + ".json")
+                tool.save(path, spec)
+
+                def prepared(args, disable=disable):
+                    self.assertEqual(getattr(args, "without_web_analytics", False), disable)
+                    self.assertIsNone(getattr(args, "web_analytics_token", None))
+                    self.make_release(
+                        Path(args.release),
+                        insert_beacon(b"<body></body>", None if disable else "0" * 32),
+                    )
+
+                with (
+                    self.subTest(kind=kind, disable=disable),
+                    patch.object(
+                        tool if kind == "interface" else driver.data,
+                        "prepare",
+                        side_effect=prepared,
+                    ),
+                    patch.object(sys, "stdout", io.StringIO()),
+                ):
+                    driver.prepare(path)
+                self.assertEqual(
+                    tool.read(release / "review-summary.json")["web_analytics"]["enabled"],
+                    not disable,
+                )
+
     def test_the_driver_passes_the_redirect_opt_in_to_preparation(self):
         tool.save(self.root / "spec.json", {**self.spec, "allow_redirects_change": True})
         seen = []
@@ -2633,6 +2816,7 @@ class DriverGates(unittest.TestCase):
             root / "preparation.json",
             {
                 "schema": "maimai-interface-release-1",
+                "web_analytics": tool.analytics_record(root / "public", rows),
                 "inventory_sha256": tool.sha(raw),
                 "files": len(rows),
                 "hosting_check": hosting,

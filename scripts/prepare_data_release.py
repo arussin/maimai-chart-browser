@@ -10,6 +10,8 @@ The pipeline now carries both inputs. This tool accepts either generation, prove
 that its re-plan differs only in those inputs, and lays the result over the previous
 release. That overlay remains necessary: the pipeline does not retain every
 unreferenced published path. Source/readiness and paid hosting gates still apply.
+The final production re-plan also inherits the verified base's build-time analytics
+tag, unless the owner explicitly supplies another token or disables the tag.
 
 The release also retains a compact ``planner-input`` for the next interface release:
 the planner's browser assets, default-catalog artwork and a one-entry research
@@ -27,6 +29,7 @@ import argparse
 import collections
 import gzip
 import json
+import re
 import shutil
 from pathlib import Path
 
@@ -122,7 +125,8 @@ def prepare(args):
     require(release.parent.is_dir(), "Release parent folder is missing")
     tool.bind_source(args.expected_commit)
     hosting = tool.hosting_check(args.hosting_check, args.base_deployment)
-    prior, prior_inventory_sha, base_manifest = tool.baseline(base)
+    prior, prior_inventory_sha, base_manifest, base_analytics = tool.baseline(base)
+    web_analytics_token = tool.analytics_choice(args, base, base_analytics)
     live = tool.observed_manifest(args, hosting)
     require(
         live == raw_file(base / "public" / "manifest.json"),
@@ -178,7 +182,7 @@ def prepare(args):
         shutil.disk_usage(release.parent).free >= FREE_RESERVE + total, "Not enough free disk space"
     )
 
-    # Plan the same browser output again, adding only the two options the pipeline lacks.
+    # Re-plan the browser output with production artwork, policy and the selected beacon.
     browser_manifest = read(run / "browser" / "manifest.json")
     version = browser_manifest["default"]
     require(
@@ -199,6 +203,7 @@ def prepare(args):
         previous_public=base / "public",
         prepared_catalogs={version: document},
         preserve_web_analytics=True,
+        web_analytics_token=web_analytics_token,
         export_artwork_source=source,
         release_date=ready.get("release", {}).get("release_date"),
     )
@@ -209,7 +214,7 @@ def prepare(args):
     planned = dict(plan.assets)
     planned["manifest.json"] = raw_file(run / "public" / "manifest.json")
 
-    # Nothing but the page policy and the export artwork may differ from the pipeline's tree.
+    # Only the production page policy/tag and export artwork may differ from the pipeline.
     # The policy lives in the shell, which is also stored under a name derived from its
     # bytes and listed in browser-resources.json, so exactly that copy is renamed.
     shell_copy = "browser-resources/" + sha(planned["browser-shell.html"]) + ".txt"
@@ -233,8 +238,23 @@ def prepare(args):
     )
     require(export_media <= set(planned), "Export artwork is incomplete in the plan")
     policy_documents = []
+    analytics_sitemaps = []
     for name, row in candidate_rows.items():
         if name == old_shell_copy or fingerprint(planned[name]) == row:
+            continue
+        if (
+            web_analytics_token is not None or getattr(args, "without_web_analytics", False)
+        ) and name in {"sitemap-pages.xml", "sitemap.xml"}:
+            # Root dates compare exact HTML. The pipeline has no tag, so its date can
+            # differ from the final production page's date, including the index maximum.
+            # URLs, structure and every localized sitemap must still be unchanged.
+            dates = rb"<lastmod>[0-9]{4}-[0-9]{2}-[0-9]{2}</lastmod>"
+            require(
+                re.sub(dates, b"", planned[name])
+                == re.sub(dates, b"", raw_file(run / "public" / name)),
+                "Replanning changed sitemap content beyond analytics dates: " + name,
+            )
+            analytics_sitemaps.append(name)
             continue
         require(
             name == "browser-resources.json"
@@ -282,6 +302,14 @@ def prepare(args):
             )
     delta = {name: body for name, body in planned.items() if fingerprint(body) != prior.get(name)}
     rows = {**prior, **{name: fingerprint(body) for name, body in delta.items()}}
+    from maimai_intelligence.web_analytics import verify_pages
+
+    web_analytics = verify_pages(
+        rows,
+        lambda name: planned[name] if name in planned else raw_file(base / "public" / name),
+        web_analytics_token,
+        regenerated=planned,
+    )
     inventory_from_records(rows)  # Strict path, case-alias, hash and directory validation.
     require(prior.keys() <= rows.keys(), "A previously published path would disappear")
     require(max(row["bytes"] for row in rows.values()) <= MAX_FILE, "Per-file Pages limit exceeded")
@@ -329,6 +357,7 @@ def prepare(args):
         "changed_by_area": dict(collections.Counter(area(name) for name in changed).most_common()),
         "differences_from_pipeline_output": {
             "documents_and_resource_list_with_analytics_allowance": len(policy_documents),
+            "analytics_sitemap_dates": analytics_sitemaps,
             "shell_copy_renamed": {"from": old_shell_copy, "to": shell_copy},
             "export_artwork_added": len(added_media),
             # The pipeline never writes the generated block of alternative page addresses;
@@ -348,6 +377,7 @@ def prepare(args):
             "headroom": tool.headroom(rows),
         },
         "hosting_check": hosting,
+        "web_analytics": web_analytics,
         "generated_plan_summary": public_release._plain(plan.summary),
         "export_artwork_source": str(source),
         "next_interface_release_input": str(release / "planner-input"),
@@ -396,6 +426,7 @@ def main():
         "--observed-manifest", type=Path, help="Saved live manifest; no network read"
     )
     parser.add_argument("--export-artwork-source", type=Path, required=True)
+    tool.analytics_arguments(parser)
     parser.add_argument("--git", default="git")
     args = parser.parse_args()
     tool.GIT, tool.SOURCE = args.git, checked(args.source)
