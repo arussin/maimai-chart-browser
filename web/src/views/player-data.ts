@@ -53,6 +53,9 @@ import type { PlayerStorage } from './player-storage';
 import type { SettingsMenu } from './settings-menu';
 import type { UsageAPI } from '../usage';
 import type { EmitArguments } from '../usage-contract';
+import { retryableImport } from '../runtime/retry-import';
+// A second try after a failed load asks for the script under a new address (retry-import.ts).
+const importExportArtwork = retryableImport(() => import('../domain/export-artwork'));
 type WithoutPage<T> = T extends [infer E, unknown?, ...infer Details] ? [E, ...Details] : never;
 type PersonalUsage = WithoutPage<EmitArguments>;
 interface PersonalPorts {
@@ -358,7 +361,7 @@ export function createPlayerData(ports: PersonalPorts) {
     jacketURL: async (chart) => {
       const canonical = exportArtworkChart(chart);
       if (!canonical) return;
-      const { resolveExportJacket } = await import('../domain/export-artwork');
+      const { resolveExportJacket } = await importExportArtwork();
       const path = resolveExportJacket(exportArtwork!, canonical);
       return path ? ports.songPages.asset(path) : undefined;
     },

@@ -1,4 +1,4 @@
-import { publicPath, routePattern } from './public-routes.ts';
+import { publicPath, reservedSlug, routePattern } from './public-routes.ts';
 
 const invalid = () => Error('Invalid static recovery document');
 const record = (value: unknown): value is Record<string, unknown> =>
@@ -35,7 +35,10 @@ export function recoveryTarget(
   } catch {
     throw invalid();
   }
-  if (slug === '.' || slug === '..' || /[\u0000-\u001f\u007f]/.test(slug)) throw invalid();
+  // The pattern above already refuses every spelling of a reserved slug; this holds the
+  // same rule on the decoded slug, whatever the pattern becomes.
+  if (slug === '.' || slug === '..' || reservedSlug(slug) || /[\u0000-\u001f\u007f]/.test(slug))
+    throw invalid();
   const canonical = publicPath(route[1], route[2] as 'songs' | 'versions', slug);
   // Hex case is immaterial; escaped unreserved ASCII and path separators are aliases.
   if (

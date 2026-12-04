@@ -5,6 +5,10 @@ import { parseOfficialFileExport } from '../domain/import-official';
 import { parsePrivateExport } from '../domain/import-private';
 import { normalizeParsedImportDocument } from './import-provider';
 import type { createPlayerDataCore } from '../views/player-data-core';
+import { retryableImport } from './retry-import';
+
+// A second try after a failed load asks for the script under a new address (retry-import.ts).
+const importDXRatingMetadata = retryableImport(() => import('../domain/import-dxrating-metadata'));
 
 /** A local export becomes ordinary portable data before the existing consent transaction. */
 export async function readImportFile(
@@ -82,9 +86,7 @@ export async function normalizeFileImportDocument(
     : parseOfficialFileExport(
         provider,
         input,
-        provider === 'dxrating'
-          ? (await import('../domain/import-dxrating-metadata')).lookupDXRatingSheet
-          : undefined,
+        provider === 'dxrating' ? (await importDXRatingMetadata()).lookupDXRatingSheet : undefined,
       );
   if ('sourceRegion' in parsed && parsed.sourceRegion && parsed.sourceRegion !== options.region)
     throw new DiagnosticError(
