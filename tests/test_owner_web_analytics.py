@@ -42,6 +42,7 @@ class OwnerWebAnalytics(unittest.TestCase):
         )
         self.enterContext(patch.object(tool, "FREE_RESERVE", 0))
         self.enterContext(patch.object(data, "FREE_RESERVE", 0))
+        self.enterContext(patch.object(staging, "FREE_RESERVE", 0))
         self.enterContext(
             patch(
                 "maimai_intelligence.export_artwork.read_export_artwork_manifest",
