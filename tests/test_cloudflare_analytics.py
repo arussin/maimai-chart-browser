@@ -39,6 +39,184 @@ class PagePolicy(HTMLParser):
 
 
 class CloudflareAnalyticsTests(unittest.TestCase):
+    def test_page_reader_and_route_scope_reject_unreviewed_markup(self):
+        from maimai_intelligence.web_analytics import beacon_tag, page_token, verify_pages
+
+        tag = beacon_tag("0" * 32)
+        for raw in (
+            b"<body><!-- Cloudflare Web Analytics -->"
+            + tag
+            + b"<!-- End Cloudflare Web Analytics --></body>",
+            b'<body><script src="https://static.cloudflareinsights.com/BEACON.MIN.JS',
+            b'<body><script src="https://static.cloudflareinsights.com/BEACON.MIN.JS"></script></body>',
+        ):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                page_token(raw)
+        for name in ("en/songs/index/index.html", "en/songs/invalid%20slug/index.html"):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "scope"):
+                verify_pages(
+                    {name: b"<body>" + tag + b"</body>"},
+                    lambda _: b"<body>" + tag + b"</body>",
+                    "0" * 32,
+                )
+
+    def test_kept_pages_are_counted_but_never_relax_excluded_scope_or_tag_form(self):
+        from maimai_intelligence.web_analytics import insert_beacon, verify_pages
+
+        plain = b"<body></body>"
+        pages = {
+            "index.html": insert_beacon(plain, "0" * 32),
+            "en/songs/old/index.html": plain,
+            "ja/versions/old/index.html": insert_beacon(plain, "0" * 32),
+            "ko/songs/old/index.html": insert_beacon(plain, "1" * 32),
+        }
+        record = verify_pages(pages, pages.__getitem__, "0" * 32, regenerated={"index.html"})
+        self.assertEqual(record["tagged_pages"], 2)
+        for field in ("untagged", "chosen_token", "other_token"):
+            self.assertEqual(record["kept_approved_" + field], 1)
+        for name, raw in (
+            ("support.html", pages["index.html"]),
+            (
+                "en/songs/old/index.html",
+                pages["index.html"].replace(b"</body>", pages["index.html"]),
+            ),
+            ("en/songs/old/index.html", pages["index.html"].replace(b" defer", b" async")),
+        ):
+            altered = {**pages, name: raw}
+            with self.subTest(name=name, raw=raw), self.assertRaises(ValueError):
+                verify_pages(altered, altered.__getitem__, "0" * 32, regenerated={"index.html"})
+
+    def test_direct_seo_uses_the_shared_strict_csp_boundary(self):
+        from maimai_intelligence.seo import prepare_seo
+        from tests.test_seo import catalog
+
+        valid = (
+            "script-src 'self' https://static.cloudflareinsights.com; "
+            "connect-src 'self' https://cloudflareinsights.com/cdn-cgi/rum"
+        )
+        for policy in (
+            valid,
+            valid.replace("script-src", "SCRIPT-SRC").replace("connect-src", "Connect-Src"),
+        ):
+            self.assertTrue(
+                prepare_seo(catalog(), browser_csp=policy, web_analytics_token="0" * 32).assets
+            )
+        for policy in (
+            "",
+            valid + "; SCRIPT-SRC 'self'",
+            "script-src 'none'; " + valid,
+            valid + "; CONNECT-SRC 'self'",
+            "connect-src 'none'; " + valid,
+            valid.replace("'self'", "'none'"),
+            valid.replace("https://static.cloudflareinsights.com", ""),
+            valid.replace("https://cloudflareinsights.com/cdn-cgi/rum", ""),
+        ):
+            with self.subTest(policy=policy), self.assertRaisesRegex(ValueError, "CSP"):
+                prepare_seo(catalog(), browser_csp=policy, web_analytics_token="0" * 32)
+
+    def test_planner_verifies_bytes_after_browser_sealing(self):
+        from unittest.mock import patch
+
+        from maimai_intelligence.browser_bundle import seal_browser_resources
+        from maimai_intelligence.web_analytics import beacon_tag
+
+        def corrupt(*args, **kwargs):
+            sealed = seal_browser_resources(*args, **kwargs)
+            sealed["index.html"] = sealed["index.html"].replace(beacon_tag("0" * 32), b"")
+            return sealed
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            preview = root / "preview"
+            build_lab(write_package(root / "package"), preview, catalog_version="fixture-v1")
+            with (
+                patch("maimai_intelligence.browser_bundle.seal_browser_resources", corrupt),
+                self.assertRaisesRegex(ValueError, "scope"),
+            ):
+                plan_public_release(
+                    preview, preserve_web_analytics=True, web_analytics_token="0" * 32
+                )
+
+    def test_inventory_validation_rejects_hidden_or_malformed_second_beacons(self):
+        from maimai_intelligence.web_analytics import beacon_tag, page_token
+
+        tag = beacon_tag("0" * 32)
+        for extra in (
+            b'<script src="https://static.cloudflareinsights.com/beacon&#46;min.js"></script>',
+            tag.replace(b'"token":', b'"extra": 1, "token":').replace(
+                b"beacon.min", b"beacon&#46;min"
+            ),
+            b'<script src="/other.js" data-cf-beacon="{}"></script>',
+        ):
+            for body in (extra, extra + tag):
+                with self.subTest(body=body), self.assertRaises(ValueError):
+                    page_token(b"<body>" + body + b"</body>")
+
+    def test_build_time_tag_scope_hashes_and_default_bytes(self):
+        from maimai_intelligence.web_analytics import beacon_tag, verify_pages
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            preview = root / "preview"
+            build_lab(write_package(root / "package"), preview, catalog_version="fixture-v1")
+            default = plan_public_release(preview, preserve_web_analytics=True)
+            explicit_none = plan_public_release(
+                preview, preserve_web_analytics=True, web_analytics_token=None
+            )
+            self.assertEqual(default, explicit_none)
+            tagged = plan_public_release(
+                preview, preserve_web_analytics=True, web_analytics_token="0" * 32
+            )
+            approved = {"index.html", *(r.filename for r in tagged.prepared_seo.emitted_routes)}
+            self.assertEqual(set(default.assets), set(tagged.assets))
+            for name, raw in tagged.assets.items():
+                if name in approved:
+                    self.assertEqual(raw.count(beacon_tag("0" * 32)), 1, name)
+                    self.assertIn(beacon_tag("0" * 32) + b"</body>", raw)
+                    self.assertEqual(raw.replace(beacon_tag("0" * 32), b""), default.assets[name])
+                else:
+                    self.assertEqual(raw, default.assets[name], name)
+            for record in tagged.prepared_seo.emitted_routes:
+                self.assertEqual(
+                    hashlib.sha256(tagged.prepared_seo.assets[record.filename]).hexdigest(),
+                    record.html_sha256,
+                )
+            evidence = verify_pages(tagged.assets, tagged.assets.__getitem__, "0" * 32)
+            self.assertEqual(evidence["tagged_pages"], len(approved))
+            self.assertEqual(
+                {r.locale for r in tagged.prepared_seo.emitted_routes},
+                {"en", "ja", "ko", "zh-hans", "id"},
+            )
+
+    def test_bad_tokens_policy_staging_and_preexisting_markup_are_refused(self):
+        from maimai_intelligence.web_analytics import beacon_tag, insert_beacon
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            preview = root / "preview"
+            build_lab(write_package(root / "package"), preview, catalog_version="fixture-v1")
+            for token in ("", "A" * 32, "0" * 31, "0" * 32 + "\n", 123, False):
+                with self.subTest(token=token), self.assertRaisesRegex(ValueError, "token"):
+                    plan_public_release(
+                        preview, preserve_web_analytics=True, web_analytics_token=token
+                    )
+            with self.assertRaisesRegex(ValueError, "requires preserve"):
+                plan_public_release(preview, web_analytics_token="0" * 32)
+            for raw in (b"<body>", b"</body></body>", beacon_tag("0" * 32) + b"</body>"):
+                with self.assertRaisesRegex(ValueError, "untagged page"):
+                    insert_beacon(raw, "0" * 32)
+            index = preview / "index.html"
+            index.write_bytes(insert_beacon(index.read_bytes(), "0" * 32))
+            with self.assertRaisesRegex(ValueError, "untagged page"):
+                plan_public_release(
+                    preview, preserve_web_analytics=True, web_analytics_token="0" * 32
+                )
+            (preview / "staging-build.json").write_text("{}")
+            with self.assertRaisesRegex(ValueError, "staging browser"):
+                plan_public_release(
+                    preview, preserve_web_analytics=True, web_analytics_token="0" * 32
+                )
+
     def assert_replacement_policy(self, html, *, report_sources=False):
         page = PagePolicy(html)
         self.assertEqual(len(page.policies), 1)

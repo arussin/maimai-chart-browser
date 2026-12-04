@@ -360,8 +360,19 @@ def _version_facts(charts, navigation, locale, ledger, unknown):
     return "".join(parts) + "</dd>"
 
 
-def _document(locale, kind, slug, title, description, body, words, browser_csp=None):
+def _document(
+    locale,
+    kind,
+    slug,
+    title,
+    description,
+    body,
+    words,
+    browser_csp=None,
+    web_analytics_token=None,
+):
     from .public_metadata import social_metadata
+    from .web_analytics import insert_beacon
 
     path = route(locale, kind, slug)
     alternates = "".join(
@@ -390,7 +401,7 @@ def _document(locale, kind, slug, title, description, body, words, browser_csp=N
     )
     if browser_csp:
         policy = browser_csp
-    return (
+    raw = (
         f'<!doctype html><html lang="{LOCALES[locale]}" class="seo-static"><head>'
         '<meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1"><meta '
@@ -412,6 +423,7 @@ def _document(locale, kind, slug, title, description, body, words, browser_csp=N
         f'<main id="seo-content" data-seo-page="{kind[:-1]}" data-locale="{locale}">{body}<'
         "/main></body></html>"
     ).encode()
+    return insert_beacon(raw, web_analytics_token)
 
 
 @dataclass(frozen=True)
@@ -442,8 +454,14 @@ def prepare_seo(
     song_redirects: dict[str, str] | None = None,
     browser_csp: str | None = None,
     catalog_sha: str | None = None,
+    web_analytics_token: str | None = None,
 ) -> PreparedSEO:
     """Return public assets, updated route ledger and a reviewable capacity summary."""
+    from .web_analytics import analytics_csp, validate_token
+
+    if web_analytics_token is not None:
+        validate_token(web_analytics_token)
+        analytics_csp(browser_csp or "")
     ledger = json.loads(json.dumps(previous if previous is not None else empty_permalinks()))
     validate_permalinks(ledger)
     navigation = catalog.get("navigation", {}).get("charts", {})
@@ -627,6 +645,7 @@ def prepare_seo(
                 body,
                 words,
                 browser_csp,
+                web_analytics_token,
             )
             filename = unquote(path[1:]) + "index.html"
             emitted_routes.append(
@@ -695,6 +714,7 @@ def prepare_seo(
                 body,
                 words,
                 browser_csp,
+                web_analytics_token,
             )
             filename = unquote(path[1:]) + "index.html"
             emitted_routes.append(

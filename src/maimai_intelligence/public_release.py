@@ -207,25 +207,17 @@ def _browser_csp(raw: bytes) -> str | None:
 def _preserve_web_analytics(raw: bytes) -> bytes:
     """Allow the existing native beacon on explicitly selected public documents only.
 
-    This adds no script or token. Local/staging/private builders keep their CSP;
-    the owner-controlled hosting integration remains the sole injection source.
+    This permission alone adds no script or token. Production may separately select
+    the approved build-time tag; local/staging/private builders keep their CSP.
     """
     from html import escape
+
+    from .web_analytics import analytics_csp
 
     policy = _browser_csp(raw)
     if policy is None:
         raise ValueError("Expected a public document content security policy")
-    directives = [part.strip().split() for part in policy.split(";") if part.strip()]
-    for name, permission in (
-        ("script-src", "https://static.cloudflareinsights.com"),
-        ("connect-src", "https://cloudflareinsights.com/cdn-cgi/rum"),
-    ):
-        matches = [part for part in directives if part[0] == name]
-        if len(matches) != 1 or "'none'" in matches[0]:
-            raise ValueError("Expected one compatible public analytics CSP directive")
-        if permission not in matches[0]:
-            matches[0].append(permission)
-    updated = "; ".join(" ".join(part) for part in directives)
+    updated = analytics_csp(policy, add_permissions=True)
     html = raw.decode("utf-8")
     pattern = r'(<meta\s+http-equiv="Content-Security-Policy"\s+content=")[^"]*(")'
     html, count = re.subn(
@@ -717,6 +709,7 @@ def _prepare_public_pages(
     song_redirects: Path | str | dict[str, str] | None,
     browser_csp: str | None,
     catalog_sha: str,
+    web_analytics_token: str | None = None,
 ) -> PreparedPublicPages:
     pending: dict[str, bytes] = {}
     previous_public, previous_ledger_ref = retained.source, retained.ledger
@@ -759,6 +752,7 @@ def _prepare_public_pages(
             song_redirects=redirects,
             browser_csp=browser_csp,
             catalog_sha=catalog_sha,
+            web_analytics_token=web_analytics_token,
         )
         pending.update(seo.assets)
         seo_summary, song_assets = seo.summary, seo.song_bindings
@@ -792,6 +786,7 @@ def _finalize_release_plan(
     file_limit: int,
     prepared_seo: PreparedSEO | None = None,
     release_date: str | None = None,
+    web_analytics_token: str | None = None,
 ) -> ReleasePlan:
     public_manifest = {
         **manifest,
@@ -808,6 +803,9 @@ def _finalize_release_plan(
     from .browser_bundle import seal_browser_resources
 
     pending = seal_browser_resources(pending, public_manifest)
+    from .web_analytics import verify_pages
+
+    verify_pages(pending, pending.__getitem__, web_analytics_token)
     from .sitemap_dates import date_sitemaps
 
     def default_sha(value: dict[str, Any]) -> str:
@@ -888,6 +886,7 @@ def plan_public_release(
     capacity: ReviewedCapacity | None = None,
     prepared_catalogs: Mapping[str, CatalogDocument] | None = None,
     preserve_web_analytics: bool = False,
+    web_analytics_token: str | None = None,
     export_artwork_source: Path | str | None = None,
     release_date: str | None = None,
 ) -> ReleasePlan:
@@ -909,6 +908,12 @@ def plan_public_release(
     documents = dict(prepared_catalogs or {})
     if type(preserve_web_analytics) is not bool:
         raise ValueError("Public Web Analytics preservation must be explicit")
+    from .web_analytics import insert_beacon, validate_token
+
+    if web_analytics_token is not None:
+        validate_token(web_analytics_token)
+        if not preserve_web_analytics:
+            raise ValueError("Web Analytics token requires preserve_web_analytics=True")
     if preserve_web_analytics and (source / "staging-build.json").exists():
         raise ValueError("A staging browser cannot opt into production Web Analytics")
     pending = _prepare_browser_shell(source)
@@ -916,6 +921,7 @@ def plan_public_release(
         for name in ("index.html", "browser-shell.html"):
             if name in pending:
                 pending[name] = _preserve_web_analytics(pending[name])
+    pending["index.html"] = insert_beacon(pending["index.html"], web_analytics_token)
     releases: list[dict[str, Any]] = []
     versions: set[str] = set()
     legacy_assets: set[str] = set()
@@ -949,6 +955,7 @@ def plan_public_release(
         song_redirects,
         _browser_csp(pending["index.html"]),
         next(entry["sha256"] for entry in releases if entry["version"] == manifest["default"]),
+        web_analytics_token,
     )
     pending.update(pages.assets)
     # An explicit retained input store supplies export-only bytes. Source packages
@@ -979,6 +986,7 @@ def plan_public_release(
         file_limit,
         pages.seo,
         release_date,
+        web_analytics_token,
     )
 
 
@@ -992,6 +1000,7 @@ def build_public_release(
     capacity: ReviewedCapacity | None = None,
     prepared_catalogs: Mapping[str, CatalogDocument] | None = None,
     preserve_web_analytics: bool = False,
+    web_analytics_token: str | None = None,
     export_artwork_source: Path | str | None = None,
     release_date: str | None = None,
 ) -> dict[str, Any]:
@@ -1008,6 +1017,7 @@ def build_public_release(
         capacity=capacity,
         prepared_catalogs=prepared_catalogs,
         preserve_web_analytics=preserve_web_analytics,
+        web_analytics_token=web_analytics_token,
         export_artwork_source=export_artwork_source,
         release_date=release_date,
     ).write_to(output)

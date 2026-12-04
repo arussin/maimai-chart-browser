@@ -27,6 +27,49 @@ It joins the source, metadata, analysis, link preparation, change report and
 verified Direct Upload stages. Ordinary interface-only releases can still reuse
 the accepted package with the commands below.
 
+## Build-time Web Analytics
+
+Both owner preparation commands below accept `--web-analytics-token <32-lowercase-hex>`.
+Supply the approved public-site value as an owner input; never commit it or default it
+in source. The corresponding driver spec field is `web_analytics_token`. The owner
+tools already select `preserve_web_analytics=True`, the required production CSP option.
+There is no new corpus-acquisition or generic CLI token option.
+
+Omitting the option inherits the base release's verified choice. Data releases carry
+the tag forward without another token input. An explicit token enables or rotates it;
+`--without-web-analytics` (driver JSON: `"without_web_analytics": true`) explicitly
+removes it from regenerated pages. The two options are mutually exclusive. A tagged
+base needs a matching preparation record. Regenerated approved pages must carry
+exactly the selected state; retained approved pages keep their bytes, with no tag or
+one valid approved tag using any valid token. Malformed, doubled or misplaced tags
+and tags outside the approved scope stop preparation. No finished page is patched.
+`preparation.json` records the choice, token digest, chosen-token page count,
+approved-page-set digest, retained approved page names and their counts (untagged,
+chosen token, other token). The driver requires the record and checks it against
+the specification and complete release inventory.
+
+The approved pages are `index.html` and all five languages' song/version pages.
+The shell is an inert template fetched as verified `.txt` data, so it receives no tag.
+Support, return, lab, 404, player-import help and recovery pages remain untagged.
+Adding or rotating the tag leaves localized sitemap dates unchanged; the home page's
+exact-byte comparison still requires an explicit release date when its tag changes.
+
+Publish the first tagged release on Pages before Worker cutover. Cloudflare states
+that enabling Pages insertion takes effect on the next deployment; its block is
+comment-wrapped, and a Worker inserts nothing. This project has not measured the
+effect of switching Pages insertion off, insertion when HTML already has a tag,
+what rollback to an earlier Pages deployment serves, or whether switching insertion
+off preserves the Web Analytics site and history.
+
+After any Pages setting change, the first tagged publication and any rollback,
+read the served home page and one song page with the hosting comparison. Require
+exactly one tag and `pages_analytics_blocks == 0`, with no comment-wrapped Pages
+block, before continuing. If two tags or none are served, stop and tell the owner.
+Do not assume a toggle or rollback sequence guarantees this result. Check CSP,
+successful reports and arriving dashboard collection, including after rollback.
+Preparation alone changes no hosting setting and authorizes no deployment.
+See [the full analytics procedure](ANALYTICS.md).
+
 ## Release tools (since November 22, 2026)
 
 Every release since November 22, 2026 has been assembled over the previous

@@ -55,14 +55,24 @@ def page_content(
     if re.fullmatch(r"(?:en|ja|ko|zh-hans|id)/(?:songs|versions)/[^/]+/index\.html", path) is None:
         return raw
 
+    from .web_analytics import approved_attributes, beacon_tag
+
     class Content(HTMLParser):
         def __init__(self) -> None:
             super().__init__(convert_charrefs=True)
             self.tokens: list[object] = []
             self.skip_script = False
+            self.beacon_start: object | None = None
 
         def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
             values = dict(attrs)
+            token = approved_attributes(tag, attrs)
+            if token is not None and self.get_starttag_text() == beacon_tag(
+                token
+            ).decode().removesuffix("</script>"):
+                # Defer removal until the end tag: inline content is still a real change.
+                self.beacon_start = (tag, sorted(values.items()))
+                return
             if tag == "script" and (
                 values.get("id") == "browser-resources" or "data-maimai-browser" in values
             ):
@@ -91,12 +101,17 @@ def page_content(
             self.tokens.append((tag, sorted(values.items())))
 
         def handle_endtag(self, tag: str) -> None:
-            if tag == "script" and self.skip_script:
+            if tag == "script" and self.beacon_start is not None:
+                self.beacon_start = None
+            elif tag == "script" and self.skip_script:
                 self.skip_script = False
             else:
                 self.tokens.append(("end", tag))
 
         def handle_data(self, data: str) -> None:
+            if self.beacon_start is not None:
+                self.tokens.append(self.beacon_start)
+                self.beacon_start = None
             if not self.skip_script:
                 self.tokens.append(("text", data))
 

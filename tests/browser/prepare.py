@@ -99,7 +99,9 @@ for source, target in [("lab", "progressive"), ("capacity", "progressive-capacit
         shutil.copytree(staged, root / target, dirs_exist_ok=True)
 with tempfile.TemporaryDirectory() as temporary:
     staged = Path(temporary) / "public"
-    build_public_release(root / "lab", staged, preserve_web_analytics=True)
+    build_public_release(
+        root / "lab", staged, preserve_web_analytics=True, web_analytics_token="0" * 32
+    )
     shutil.copytree(staged, root / "public-analytics", dirs_exist_ok=True)
 build_lab(
     write_package(Path("output/grouped-fixture"), grouped=True),

@@ -9,7 +9,8 @@ Cloudflare Pages' native cookie-free Web Analytics beacon for aggregate traffic.
 These are separate systems: refusing Google Analytics does not enable it in a
 reduced-data mode, and does not control Cloudflare's separate measurement.
 
-**Cloudflare activation is a hosting operation, not a code change.** The CSP and
+**Cloudflare collection requires a verified tag source and hosting setup.**
+The build-time tag is an explicit owner preparation option; the CSP and
 visitor disclosures are ready; this repository does not prove that Web Analytics
 has been enabled in the account, deployed, or received any live beacons. Follow
 the activation and verification checklist below before reporting it as active.
@@ -91,17 +92,34 @@ collector is a separate source of finite daily action counts, not a replacement
 for RUM traffic/performance metrics or edge-request analytics. Its GPC/DNT and
 no-identifier guarantees apply to that collector, not every analytics service.
 
-Use the **native Pages integration**, not an additional hard-coded script, Google
-Tag Manager container, proxy Worker, custom collector or second zone-level
-injection. Cloudflare supplies the public site token and beacon at deployment.
-Do not commit API credentials or change the owner-only publication boundary.
+Use exactly one collection source: Pages' native insertion for an untagged release,
+or the approved build-time tag for a tagged production release. Never hard-code a
+site token in source, tests or documentation. Do not add Google Tag Manager, a proxy
+collector or a second zone-level automatic insertion. API credentials remain outside
+this repository and publication remains owner-controlled.
 
-For the production release, pass `--preserve-web-analytics` to `public-release`, or
-`preserve_web_analytics=True` to `plan_public_release` / `build_public_release`.
-This explicit production option preserves the existing integration on the public
-root, browser shell and generated song/version pages. Default local/staging
-outputs remain restricted; checkout, return and redirect pages are unchanged.
-It changes no hosting setting and embeds no beacon or token.
+The production CSP option (`preserve_web_analytics=True`, or the generic CLI's
+`--preserve-web-analytics`) alone still adds no script or token. The two owner
+preparation tools additionally accept `--web-analytics-token` with an explicit
+32-character lowercase hexadecimal value. The library equivalent is
+`web_analytics_token=...`, requiring `preserve_web_analytics=True`. This writes the
+approved tag immediately before `</body>` on the root and every generated song and
+version page, in all five languages, before document hashes are recorded. No Pages
+wrapper comments are emitted. The inert `browser-shell.html` template is excluded,
+as are support, support-return, `/lab/`, 404, player-import help and recovery pages.
+Local and regenerated staging output stays untagged; staging cannot opt into this
+permission. Staging with `--allow-base-app-pages` can retain older tagged pages
+from its base, recording them separately. Without that option, retained pages
+that start the base browser are refused.
+
+Both owner tools inherit the verified base release's choice, including the token,
+when no option is given. An unverified tagged base is refused. An explicit token
+selects or rotates the tag; `--without-web-analytics` removes it from regenerated
+pages. Retained approved pages keep no tag or one approved tag with any valid token;
+the record counts untagged pages, chosen-token pages and other-token pages separately.
+The preparation record and driver bind the choice and verify the full HTML inventory.
+Malformed, doubled, misplaced or out-of-scope tags block preparation; finished HTML
+is never patched to force a match.
 
 The selected production browser CSP allows `https://static.cloudflareinsights.com` in
 `script-src`. This covers Cloudflare's unversioned and versioned beacon paths.
@@ -131,22 +149,30 @@ bodies and headers before activation, and recheck when the vendor changes.
 
 ### Owner activation and live verification
 
-1. Inspect and preserve the existing Pages/zone Web Analytics configuration.
-   Do not toggle Enable or Disable during this compatibility release. Any new
-   activation is a separate owner-approved action. Use exactly one native
-   injection source, not a manual snippet as well. Confirm the intended hostname
-   and any region exclusions; an EU-excluded configuration is not global coverage.
-2. Rebuild the interface using the existing accepted catalog package and publish
-   through [the owner Direct Upload procedure](OWNER_PUBLICATION.md). Merging a PR
-   or clicking Enable alone does not publish these assets; Cloudflare documents
-   that its Pages snippet appears on the **next deployment**. Do not enable Git
-   deployment hooks or put Cloudflare credentials in CI.
-3. With synthetic data in an isolated browser profile, inspect the deployed root
-   page and an older-catalog deep link. Verify one Cloudflare beacon script, no CSP
-   errors, and successful `POST https://cloudflareinsights.com/cdn-cgi/rum`
-   collection from the native Pages snippet. Confirm that
-   the `/lab/` redirect does not add a second measurement. Do not relax the global
-   referrer policy or add broad CSP permissions to mask a failed request.
+Cloudflare states that enabling Pages Web Analytics takes effect on the next
+deployment. Its Pages insertion is comment-wrapped; a Worker inserts nothing.
+This project has not measured when switching Pages insertion off takes effect,
+whether Pages inserts again when a tag is already in the HTML, what an earlier
+Pages deployment serves after rollback, or whether switching insertion off keeps
+the Web Analytics site and its history.
+
+1. Review the production source choice and region exclusions. Prepare a tagged
+   release for first publication on Pages before Worker cutover. Review the Pages
+   insertion and zone automatic-insertion settings with the owner; do not infer
+   their effect or preservation of the analytics site from a setting alone.
+2. After **any change to the Pages setting**, **the first tagged publication** and
+   **any rollback**, read the served HTML of the home page and one song page with
+   the hosting comparison. Require exactly one tag and
+   `pages_analytics_blocks == 0` (no comment-wrapped Pages block) before going on.
+   If two tags or none are served, stop and tell the owner. An extra block also
+   stops the comparison. The result, not an assumed toggle/deployment sequence,
+   determines whether the release can proceed.
+3. Inspect song/version deep links in all five languages for one approved beacon,
+   no CSP errors and successful collection requests. Confirm arrival in the intended
+   dashboard; a tag or request alone is not acceptance. Check excluded pages and
+   repeat collection verification on Workers and after rollback. Do not relax CSP
+   or the referrer policy to mask a failed request, or enable Git deployment hooks
+   or CI credentials.
 4. Before Google opt-in and after **No thanks**, verify no Google tag requests,
    Google collection requests or `_ga` cookies, while the Cloudflare beacon can
    still load. Check opt-in and subsequent withdrawal too; refusal must not become
@@ -164,10 +190,13 @@ bodies and headers before activation, and recheck when the vendor changes.
    Record the deployment ID, date, hostname coverage and any exclusions. Exclude
    preview hosts and account for owner/test visits when evaluating launch traffic.
 
-To roll back, disable Web Analytics at the host and redeploy if necessary; verify
-that the script and collection requests have stopped. Restore the prior known-good
-Pages deployment for an interface regression. The Google consent implementation
-and the accepted catalog data do not need to change.
+To stop build-time collection, prepare and publish with `--without-web-analytics`;
+changing a host setting does not remove source HTML. Retired approved pages kept
+from the base retain their existing tags and are recorded separately. Verify the
+served HTML and collection requests for the intended scope. For an interface
+rollback, restore the prior release and apply the served-HTML gate above before
+proceeding; the Pages toggle's rollback behavior is unmeasured. Google consent and
+accepted catalog data do not need to change.
 
 ### Reading the numbers
 
@@ -207,12 +236,15 @@ a stub tag and verifies opt-in, refusal, expiry, storage failure, cross-tab
 revocation, privacy signals, cookie removal, personal import isolation, fixed
 page fields, keyboard access, accessibility and mobile layout.
 
-`tests/test_cloudflare_analytics.py` checks both browser CSPs and a generated public
-release, including the uninstrumented redirect. The browser Cloudflare tests
-insert a synthetic Pages snippet into HTML before the browser parses it. They
-exercise CSP enforcement for both collection endpoints, refusal across reloads,
-uninstrumented local/preview builds, and the public `/lab/` redirect. They are
-included in the normal Playwright test list. No test contacts an analytics provider.
+`tests/test_cloudflare_analytics.py` checks the default bytes, production tag scope,
+CSP requirement, invalid inputs and emitted hashes. Owner preparation, recovery,
+sitemap and hosting-comparison tests cover inheritance, exclusions and double insertion.
+The production browser fixture contains the real build-time markup with a fictional
+token; the test fulfills the vendor script and report requests locally. It checks
+one beacon on root and localized deep links, no extra script execution during
+navigation, and unchanged Google consent behavior. Only the local-build rejection
+test adds a forbidden snippet to demonstrate CSP blocking. These tests are included
+in the normal Playwright list. No test contacts an analytics provider.
 
 For an additional Cloudflare audit, download the public vendor script from
 `https://static.cloudflareinsights.com/beacon.min.js` into ignored `output/`, set

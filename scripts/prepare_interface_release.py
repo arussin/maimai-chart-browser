@@ -262,7 +262,61 @@ def baseline(base, *, staging=False):
     require(len(raw) <= 16 * 1024**2, "Recorded inventory is too large")
     rows = json.loads(raw)
     verify(base / "public", rows)
-    return rows, sha(raw), read(base / "public" / "manifest.json")
+    preparation = base / "preparation.json"
+    receipt = read(preparation) if preparation.is_file() else {}
+    kept = receipt.get("web_analytics", {}).get("kept_approved_pages", [])
+    require(
+        isinstance(kept, list) and all(isinstance(name, str) for name in kept),
+        "Invalid kept Web Analytics page list",
+    )
+    analytics = analytics_record(base / "public", rows, regenerated=rows.keys() - set(kept))
+    if "web_analytics" in receipt or analytics["enabled"] or analytics["kept_approved_other_token"]:
+        require(
+            analytics == receipt.get("web_analytics"),
+            "Web Analytics preparation record differs from the release",
+        )
+    return rows, sha(raw), read(base / "public" / "manifest.json"), analytics
+
+
+def analytics_record(public, names, *, regenerated=None):
+    from maimai_intelligence.web_analytics import page_token, verify_pages
+
+    index = raw_file(public / "index.html")
+    token = page_token(index)
+    return verify_pages(
+        names,
+        lambda name: index if name == "index.html" else raw_file(public / name),
+        token,
+        regenerated=regenerated,
+    )
+
+
+def analytics_choice(args, base, current):
+    """Omission inherits the verified base; enable/rotate/disable is always explicit."""
+    from maimai_intelligence.web_analytics import page_token, validate_token
+
+    receipt = read(base / "preparation.json") if (base / "preparation.json").is_file() else {}
+    require(
+        not current["enabled"] or receipt.get("web_analytics") == current,
+        "Tagged base has no matching Web Analytics preparation record; cannot inherit it",
+    )
+    token = getattr(args, "web_analytics_token", None)
+    disable = getattr(args, "without_web_analytics", False)
+    require(type(disable) is bool, "without_web_analytics must be a boolean")
+    require(not (disable and token is not None), "Choose a token or --without-web-analytics")
+    if token is not None:
+        return validate_token(token)
+    return None if disable else page_token(raw_file(base / "public" / "index.html"))
+
+
+def analytics_arguments(parser):
+    choice = parser.add_mutually_exclusive_group()
+    choice.add_argument(
+        "--web-analytics-token", help="Explicit 32 lowercase hex token; omission inherits the base"
+    )
+    choice.add_argument(
+        "--without-web-analytics", action="store_true", help="Explicitly remove build-time tags"
+    )
 
 
 def live_manifest():
@@ -716,7 +770,8 @@ def prepare(args):
     require(release.parent.is_dir(), "Release parent folder is missing")
     bind_source(args.expected_commit)
     hosting = hosting_check(args.hosting_check, args.base_deployment)
-    prior, prior_inventory_sha, manifest = baseline(base)
+    prior, prior_inventory_sha, manifest, base_analytics = baseline(base)
+    web_analytics_token = analytics_choice(args, base, base_analytics)
     live = observed_manifest(args, hosting)
     require(
         live == raw_file(base / "public" / "manifest.json"),
@@ -771,6 +826,7 @@ def prepare(args):
         permalinks=base / "public" / "permalinks.json",
         prepared_catalogs={version: document},
         preserve_web_analytics=True,
+        web_analytics_token=web_analytics_token,
         export_artwork_source=args.export_artwork_source,
         release_date=args.release_date,
     )
@@ -817,6 +873,14 @@ def prepare(args):
     )
     delta = {name: body for name, body in pending.items() if fingerprint(body) != prior.get(name)}
     rows = {**prior, **{name: fingerprint(body) for name, body in delta.items()}}
+    from maimai_intelligence.web_analytics import verify_pages
+
+    web_analytics = verify_pages(
+        rows,
+        lambda name: pending[name] if name in pending else raw_file(base / "public" / name),
+        web_analytics_token,
+        regenerated=pending,
+    )
     inventory_from_records(rows)  # Strict path, case-alias, hash and directory validation.
     require(prior.keys() <= rows.keys(), "A previously published path would disappear")
     require(rows["manifest.json"] == prior["manifest.json"], "The production manifest would change")
@@ -873,6 +937,7 @@ def prepare(args):
         },
         "hosting_check": hosting,
         "planner_refresh": refresh["receipt"],
+        "web_analytics": web_analytics,
         "generated_plan_summary": public_release._plain(plan.summary),
         "export_artwork_source": str(checked(args.export_artwork_source))
         if args.export_artwork_source
@@ -938,6 +1003,7 @@ def main():
     parser.add_argument(
         "--release-date", help="Explicit YYYY-MM-DD; required whenever any sitemap changes"
     )
+    analytics_arguments(parser)
     parser.add_argument("--git", default="git")
     args = parser.parse_args()
     GIT, SOURCE = args.git, checked(args.source)

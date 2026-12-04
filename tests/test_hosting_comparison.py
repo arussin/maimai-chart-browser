@@ -458,6 +458,15 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(self.check(self.faithful(), SAMPLE), [])
         self.assertEqual(self.pair(self.faithful(), self.faithful()), [])
 
+    # Pins existing comparison behavior; no comparison implementation change is required.
+    def test_tagged_release_still_reports_pages_double_insertion(self):
+        from maimai_intelligence.web_analytics import beacon_tag
+
+        self.files["index.html"] += b"<body>" + beacon_tag("0" * 32) + b"</body>"
+        self.document = cases_for(self.files)
+        self.assertEqual(self.check(self.faithful()), [])
+        self.assertEqual(types(self.check(self.faithful(tag=True))), ["pages-analytics-block"])
+
     def test_a_rule_for_one_hostname_is_required_there_and_refused_everywhere_else(self):
         text = self.document["headers_text"]
         cases = self.selected(SWEEP)

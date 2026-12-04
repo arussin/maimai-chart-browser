@@ -206,3 +206,12 @@ test('the analytics tag is removed byte for byte and page facts read exact, visi
   const doubled = '<link rel="canonical" href="/a"><link rel="canonical" href="/b"><meta name="robots" content="index"><meta name="robots" content="noindex">';
   assert.deepEqual([pageFacts(doubled).canonical, pageFacts(doubled).robots], [['/a', '/b'], ['index', 'noindex']]);
 });
+
+// Pins existing comparison behavior; no fetcher change is required.
+test('a build-time tag survives comparison and an extra Pages insertion is counted', () => {
+  const buildTag = `<script defer src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "${'0'.repeat(32)}"}'></script>`;
+  const original = Buffer.from(PAGE.replace('</body>', `${buildTag}</body>`));
+  assert.deepEqual(withoutPagesAnalytics(original), { blocks: 0, bytes: original });
+  const doubled = Buffer.from(original.toString().replace('</body>', `${TAG}</body>`));
+  assert.deepEqual(withoutPagesAnalytics(doubled), { blocks: 1, bytes: original });
+});
