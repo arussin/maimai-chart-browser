@@ -1,7 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { recoveryTarget } from '../src/runtime/recovery.ts';
-import { publicPath } from '../src/runtime/public-routes.ts';
+import {
+  publicPath,
+  RESERVED_SLUGS,
+  reservedSlug,
+  routePattern,
+} from '../src/runtime/public-routes.ts';
 const path = '/en/songs/fixture/';
 const fixture = (target = path) => ({
   markers: [{ version: 'static-v1', path: target, inHead: true }],
@@ -50,6 +56,59 @@ test('Unicode and reserved punctuation retain their canonical identity; request 
   assert.notEqual(composed, decomposed);
   rejected(fixture(composed), decomposed);
   rejected(fixture('/ja/songs/%e9%9d%92%e7%a9%ba/'), '/ja/songs/%E9%9D%92%E7%A9%BA/');
+});
+
+test('the reserved slug is refused in every spelling, route kind and language, and only that slug', async () => {
+  const source = await readFile(
+    new URL('../../src/maimai_intelligence/route_model.py', import.meta.url),
+    'utf8',
+  );
+  const listed = /^RESERVED_SLUGS = frozenset\(\{([^}]*)\}\)$/m.exec(source)?.[1];
+  assert.ok(listed, 'the published-ledger rule still names its reserved slugs on one line');
+  const reserved = listed.split(',').map((item) => JSON.parse(item.trim()));
+  assert.deepEqual(
+    [...RESERVED_SLUGS].sort(),
+    [...reserved].sort(),
+    'the browser holds the same list as route_model.py',
+  );
+  assert.ok(reserved.length > 0);
+  const hex = (character, upper) => {
+    const digits = character.charCodeAt(0).toString(16);
+    return '%' + (upper ? digits.toUpperCase() : digits);
+  };
+  for (const slug of reserved) {
+    assert.equal(reservedSlug(slug), true);
+    // Escaped spellings: the first character, the last, every character, in either hex case.
+    const spellings = [
+      hex(slug[0], false) + slug.slice(1),
+      slug.slice(0, -1) + hex(slug.at(-1), true),
+      Array.from(slug, (character) => hex(character, false)).join(''),
+      Array.from(slug, (character, i) => hex(character, i % 2 === 0)).join(''),
+    ];
+    for (const locale of ['en', 'ja', 'ko', 'zh-hans', 'id'])
+      for (const kind of ['songs', 'versions']) {
+        const plain = '/' + locale + '/' + kind + '/' + slug + '/';
+        assert.throws(() => publicPath(locale, kind, slug), /Invalid canonical public route/);
+        for (const requested of [plain, ...spellings.map((s) => plain.replace(slug, s))]) {
+          // The navigation code asks the pattern alone, so it must refuse each spelling.
+          assert.equal(routePattern.test(requested), false, requested);
+          for (const marked of [plain, requested])
+            assert.throws(
+              () =>
+                recoveryTarget(fixture(marked), requested, kind === 'songs' ? 'song' : 'version'),
+              /Invalid static recovery document/,
+            );
+        }
+      }
+  }
+  // An escaped capital is another slug's spelling, not the reserved one's.
+  assert.equal(routePattern.test('/en/songs/%49ndex/'), true);
+  for (const slug of ['indexer', 'index-0123456789ab', 'reindex', 'Index', 'INDEX', 'index.html']) {
+    assert.equal(reservedSlug(slug), false);
+    const canonical = publicPath('en', 'songs', slug);
+    assert.equal(routePattern.test(canonical), true);
+    assert.equal(recoveryTarget(fixture(canonical), canonical, 'song'), canonical);
+  }
 });
 
 test('a marker is singular, in the head, exact-versioned and bound to one matching main', () => {
