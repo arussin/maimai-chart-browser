@@ -213,7 +213,7 @@ def validate_worker(worker, base_release=None, *, mode="both-hosts"):
         tool.require(site_worker.valid_account(worker.get("zone_id")), "Invalid zone_id")
     tool.require(
         isinstance(worker, dict) and set(worker) == fields,
-        "The worker section takes exactly: " + ", ".join(WORKER_FIELDS),
+        "The worker section takes exactly: " + ", ".join(sorted(fields)),
     )
     name = worker["name"]
     tool.require(site_worker.valid_name(name), "Invalid Worker name")
@@ -479,7 +479,11 @@ def prepare(spec_path):
                 tool.require(path.is_file(), "Capacity evidence must be regular files")
                 (release / "capacity" / path.name).write_bytes(tool.raw_file(path))
             state["capacity_review_sha256"] = digest(release / "capacity/review.json")
-            state["capacity_checked_at"] = site_worker.stamp(clock())
+            tool.require(
+                state["capacity_review_sha256"] == receipt["capacity_review_sha256"],
+                "Copied capacity review differs from preparation",
+            )
+            state["capacity_checked_at"] = receipt["capacity_checked_at"]
     tool.save(release / "driver.json", state)
     print(
         json.dumps(
@@ -551,6 +555,7 @@ def load(release):
             worker_release.preparation(
                 release, state["spec"], tool.read(release / "preparation.json"), retained=True
             )
+            worker_release.capacity_binding(release, state)
         # The section still agrees with what the account showed when the release was
         # prepared, as the preparation receipt keeps it. Its age is not judged here: the
         # production stages read the account again.
@@ -1424,7 +1429,18 @@ def retain(release, target, root):
         "Archive destination or partial already exists",
     )
     retention_path = release / "retention.json"
+    previous_retention = {}
     if worker_only(state):
+        retained = worker_release.retentions(release, state)
+        if retained is not None:
+            tool.require(
+                worker_release.latest_action_sha(release, state)
+                != retained["latest_action_sha256"],
+                "Retention requires a new recorded recovery action",
+            )
+            previous_retention["previous_retention_sha256"] = digest(
+                worker_release.retention_path(release)
+            )
         retention_path = worker_release.retention_path(release, new=True)
     else:
         tool.require(not retention_path.exists(), "Retention already recorded")
@@ -1458,6 +1474,7 @@ def retain(release, target, root):
         retention_path,
         {
             **receipt,
+            **previous_retention,
             "extras": extras,
             **(
                 {"deployment_sha256": digest(release / "deployment.json")}

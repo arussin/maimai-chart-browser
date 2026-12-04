@@ -1350,6 +1350,30 @@ class Acceptance(unittest.TestCase):
             tool.read(json.loads(result.stdout)["review"])["profile"], "pages-paid-100000"
         )
 
+    def test_worker_capacity_script_starts_without_pythonpath(self):
+        live = self.worker_live("standalone-worker", files=20_003)
+        hosting = self.worker_hosting("standalone-worker-hosting.json")
+        result = subprocess.run(  # noqa: S603 -- local offline script and fixture
+            [
+                sys.executable,
+                "-B",
+                str(Path(tool.__file__).with_name("write_capacity_review.py")),
+                str(hosting),
+                str(live),
+                str(self.base / "standalone-worker-review"),
+                "--worker",
+            ],
+            cwd=self.base,
+            env={key: value for key, value in os.environ.items() if key.upper() != "PYTHONPATH"},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            tool.read(json.loads(result.stdout)["review"])["profile"], "workers-paid-100000"
+        )
+
     def test_naive_hosting_time_is_refused_cleanly_by_pages_preparation(self):
         path = self.base / "naive.json"
         tool.save(path, {"schema": "maimai-hosting-check-2", "observed_at": "2026-12-01T12:00:00"})
@@ -3349,8 +3373,11 @@ class WorkerOnlyPreparation(unittest.TestCase):
 
         self.enterContext(patch.object(tool, "raw_file", new=bounded_fixture_file))
         self.enterContext(patch.object(data, "raw_file", new=bounded_fixture_file))
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.base = production_fixture(self.root)
+        self.root = getattr(self, "_fixture_root", None) or Path(
+            self.enterContext(tempfile.TemporaryDirectory())
+        )
+        restored = getattr(self, "_prepared_fixture", False)
+        self.base = self.root / "base" if restored else production_fixture(self.root)
         self.worker = {
             "name": "maimai-party-site",
             "account_id": "0" * 31 + "1",
@@ -3384,9 +3411,13 @@ class WorkerOnlyPreparation(unittest.TestCase):
             )
         )
         self.enterContext(patch.object(sys, "stdout", io.StringIO()))
-        self.bind_base()
-        self.write_acceptance()
-        self.write_hosting()
+        if restored:
+            self.acceptance = self.root / "transition.json"
+            self.hosting = self.root / "hosting.json"
+        else:
+            self.bind_base()
+            self.write_acceptance()
+            self.write_hosting()
 
     def replace(self, path, value):
         path.write_bytes(tool.encoded(value))
@@ -3535,6 +3566,10 @@ class WorkerOnlyPreparation(unittest.TestCase):
     def test_interface_and_catalog_prepare_the_same_public_bytes_in_both_modes(self):
         from scripts import prepare_data_release as data
 
+        # These fixture directories are owned by the test; redirect rejection has
+        # separate coverage. Keep the four real assemblies and byte comparisons.
+        self.enterContext(patch.object(tool, "checked", new=lambda p: Path(p).absolute()))
+        self.enterContext(patch.object(data, "checked", new=lambda p: Path(p).absolute()))
         self.assertEqual(tool.DEFAULT_FILES, 20_000)
         self.assertEqual(tool.WORKER_CONFIGURATION_FILES, 2)
         self.enterContext(patch.object(tool, "DEFAULT_FILES", 10))
@@ -4085,6 +4120,8 @@ class WorkerOnlyPreparation(unittest.TestCase):
     def test_size_count_and_publishability_guards_apply_in_both_modes(self):
         from scripts import prepare_data_release as data
 
+        self.enterContext(patch.object(tool, "checked", new=lambda p: Path(p).absolute()))
+        self.enterContext(patch.object(data, "checked", new=lambda p: Path(p).absolute()))
         run = self.pipeline()
         context = tool.preparation_hosting(self.arguments(), self.base)
         # Capacity is separately tested with a real >20,002-file base. Isolate the

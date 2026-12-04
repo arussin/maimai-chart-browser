@@ -3,13 +3,17 @@
 import json
 import os
 import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 import zipfile
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
+from scripts import prepare_data_release as data
 from scripts import prepare_interface_release as tool
 from scripts import release_driver as driver
 from scripts import run_release_command as runner
@@ -35,11 +39,49 @@ class WorkerFlows(unittest.TestCase):
     capacity_review = fixtures.Acceptance.capacity_review
     VERSION = "66666666-6666-4666-8666-666666666666"
 
+    @classmethod
+    def setUpClass(cls):
+        # Prepare once; restore the complete fixture at the same paths for each test.
+        # Only catalog/preparation-specific tests build again. No receipt rebinding or
+        # mock preparation is needed, and each flow still validates real bytes.
+        directory = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(directory.cleanup)
+        cls._fixture_root = Path(directory.name)
+        cls._template = None
+        fixture = cls()
+        try:
+            fixture.setUp()
+            fixture.prepare()
+            cls._template = {
+                path.relative_to(cls._fixture_root): path.read_bytes()
+                for path in cls._fixture_root.rglob("*")
+                if path.is_file()
+            }
+        finally:
+            fixture.doCleanups()
+
     def setUp(self):
+        if self._template is not None:
+            directories = {parent for name in self._template for parent in name.parents}
+            for path in sorted(
+                self._fixture_root.rglob("*"), key=lambda p: len(p.parts), reverse=True
+            ):
+                name = path.relative_to(self._fixture_root)
+                if path.is_dir() and name not in directories:
+                    path.rmdir()
+                elif path.is_file() and name not in self._template:
+                    path.unlink()
+            for name, raw in self._template.items():
+                path = self._fixture_root / name
+                if not path.exists() or path.read_bytes() != raw:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(raw)
+            self._prepared_fixture = True
         fixtures.WorkerOnlyPreparation.setUp(self)
         # Only fixture-owned temporary paths bypass repeated Windows redirect probes;
         # file bytes, inventories, archives and subprocess output remain real.
         self.enterContext(patch.object(tool, "checked", new=lambda p: Path(p).absolute()))
+        self.enterContext(patch.object(data, "checked", new=lambda p: Path(p).absolute()))
         self.enterContext(
             patch.dict(os.environ, PYTHONDONTWRITEBYTECODE="1", GIT_OPTIONAL_LOCKS="0")
         )
@@ -57,6 +99,13 @@ class WorkerFlows(unittest.TestCase):
         )
 
     def prepare(self, kind="interface"):
+        if self._template is not None and kind == "interface":
+            self.enterContext(patch.object(tool, "DEFAULT_FILES", 1))
+            state = driver.load(self.release)[1]
+            self.spec = state["spec"]
+            return state
+        if kind == "catalog" and self.release.exists():
+            shutil.rmtree(self.release)  # Only the restored temporary fixture candidate.
         args = vars(self.arguments())
         # Exact free-capacity boundaries use inventory-only fixtures elsewhere.
         self.enterContext(patch.object(tool, "DEFAULT_FILES", 1))
@@ -218,13 +267,417 @@ class WorkerFlows(unittest.TestCase):
         self.gate()
         return self.run_stage("worker-deploy", record=record)
 
+    def archive_script(self, release=None):
+        target = self.root / "direct.zip"
+        if target.exists():
+            target.unlink()
+        return subprocess.run(  # noqa: S603 -- local offline script, invented fixtures
+            [
+                sys.executable,
+                "-B",
+                str(Path(tool.__file__).with_name("retain_release_state.py")),
+                str(release or self.release),
+                str(target),
+                "--root",
+                str(self.root),
+            ],
+            cwd=self.root,
+            env={k: v for k, v in os.environ.items() if k.upper() != "PYTHONPATH"},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_path_archiver_without_pythonpath_and_legacy_errors(self):
+        # The both-hosts path must remain stdlib-only even with no project imports available.
+        both = self.root / "both"
+        (both / "public").mkdir(parents=True)
+        (both / "planner-input").mkdir()
+        (both / "inventory.json.gz").write_bytes(b"fixture")
+        missing = self.archive_script(both)
+        self.assertEqual(
+            missing.stderr.strip(), "Not a complete release folder; missing preparation.json"
+        )
+        self.replace(both / "preparation.json", {})
+        self.replace(both / "deployment.json", {})
+        result = self.archive_script(both)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("schema", json.loads(result.stdout))
+        self.forward()
+        result = self.archive_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["schema"], "maimai-release-retention-2")
+        moved = self.root / "moved"
+        shutil.copytree(self.release, moved)
+        result = self.archive_script(moved)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Release moved", result.stderr)
+        self.replace(self.release / "worker-action-0001.json", {})
+        result = self.archive_script()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no matching gate", result.stderr)
+
+    def test_first_effective_deploy_attempts_recover_through_recorder(self):
+        self.prepare()
+        self.run_stage("worker-version")
+        self.gate()
+        for outcome in ("not-started", "failed", "started", "unreadable"):
+            with self.subTest(outcome=outcome):
+                self.live = self.worker["base_version"]
+                for path in self.release.glob("*.json"):
+                    if (
+                        path.name.startswith(("command-", "worker-action-"))
+                        and path.name != "command-0001.json"
+                    ):
+                        path.unlink()
+                for path in self.root.glob("candidate-receipt-*.json"):
+                    if path.name != "candidate-receipt-1.json":
+                        path.unlink()
+                if outcome == "not-started":
+                    with patch.object(runner.subprocess, "Popen", side_effect=OSError("fixture")):
+                        code = runner.run(
+                            self.release,
+                            "worker-deploy",
+                            self.root / "not-started.json",
+                            self.fresh_hosting(),
+                            echo=False,
+                        )
+                    self.assertEqual(code, 127)
+                else:
+                    first = self.run_stage(
+                        "worker-deploy",
+                        code=1 if outcome == "failed" else 0,
+                        output=["unreadable"] if outcome == "unreadable" else None,
+                        record=False,
+                    )
+                    if outcome == "started":
+                        value = tool.read(first)
+                        value.update(outcome="started", observed={})
+                        for key in ("finished_at", "exit_code", "seconds", "output_lines"):
+                            value.pop(key, None)
+                        self.replace(self.release / "command-0002.json", value)
+                if outcome in ("failed", "not-started"):
+                    self.run_stage("worker-deploy", record=False)
+                self.live = self.VERSION
+                source, _ = worker_release.first_deploy(self.release)
+                self.assertEqual(
+                    source.name,
+                    "command-0003.json" if outcome == "not-started" else "command-0002.json",
+                )
+                if outcome != "not-started":
+                    with self.assertRaisesRegex(ValueError, "explicit deployment history"):
+                        self.gate("worker-rollback", recovery=True)
+                self.gate(
+                    "worker-rollback",
+                    recovery=True,
+                    history=None
+                    if outcome == "not-started"
+                    else "Invented account history confirms the base",
+                )
+                self.run_stage("worker-rollback", target=self.worker["base_version"])
+                self.assertEqual(
+                    tool.read(self.release / "worker-action-0001.json")["version_id"],
+                    self.worker["base_version"],
+                )
+        (self.release / "command-0002.json").unlink()
+        with self.assertRaisesRegex(ValueError, "Command sequence has a gap"):
+            worker_release.first_deploy(self.release)
+
+    def test_orphan_deleted_gate_and_rollback_history_are_refused(self):
+        self.forward()
+        state = driver.load(self.release)[1]
+        orphan = self.release / "worker-action-0001.json"
+        self.replace(orphan, {})
+        for action in (
+            lambda: worker_release.actions(self.release, state),
+            lambda: driver.status(self.release),
+            lambda: driver.retain(self.release, self.root / "bad.zip", self.root),
+        ):
+            with self.assertRaisesRegex(ValueError, "no matching gate"):
+                action()
+        orphan.unlink()
+        self.gate("worker-rollback", recovery=True)
+        self.run_stage("worker-rollback", target=self.worker["base_version"])
+        (self.release / "worker-action-0001-gate.json").unlink()
+        for remove_record in (False, True):
+            if remove_record:
+                orphan.unlink()
+            message = "no recovery gates" if remove_record else "no matching gate"
+            for action in (
+                lambda: driver.status(self.release),
+                lambda: driver.retain(self.release, self.root / "bad.zip", self.root),
+            ):
+                with self.assertRaisesRegex(ValueError, message):
+                    action()
+            result = self.archive_script()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(message, result.stderr)
+
+    def test_recovered_deployment_rejects_recursive_source(self):
+        self.forward(record=False)
+        self.gate("worker-rollback", recovery=True)
+        self.run_stage("worker-rollback", target=self.worker["base_version"])
+        self.gate("worker-deploy", recovery=True)
+        self.run_stage("worker-deploy")
+        path = self.release / "worker-action-0001-gate.json"
+        value = tool.read(path)
+        value["approval"]["source"]["record"] = "worker-deployment.json"
+        self.replace(path, value)
+        with self.assertRaisesRegex(ValueError, "Approval binding changed"):
+            driver.status(self.release)
+
+    def test_every_retention_is_bound_and_requires_new_recovery(self):
+        self.forward()
+        first = self.root / "first.zip"
+        driver.retain(self.release, first, self.root)
+        with self.assertRaisesRegex(ValueError, "new recorded recovery"):
+            driver.retain(self.release, self.root / "duplicate.zip", self.root)
+        self.assertFalse((self.root / "duplicate.zip").exists())
+        self.gate("worker-rollback", recovery=True)
+        self.run_stage("worker-rollback", target=self.worker["base_version"])
+        self.gate("worker-deploy", recovery=True)
+        self.run_stage("worker-deploy")
+        driver.retain(self.release, self.root / "second.zip", self.root)
+        original = self.release / "retention.json"
+        numbered = self.release / "retention-0001.json"
+        self.assertEqual(tool.read(numbered)["previous_retention_sha256"], driver.digest(original))
+        self.assertEqual(len(driver.status(self.release)["records"]), 2)
+        for path, field, bad, message in (
+            (original, "environment", "staging", "Retention binding changed"),
+            (original, "latest_action_sha256", "f" * 64, "Retained recovery binding changed"),
+            (numbered, "previous_retention_sha256", "f" * 64, "Retention binding changed"),
+            (numbered, "latest_action_sha256", None, "new recorded recovery"),
+        ):
+            saved = path.read_bytes()
+            self.replace(path, {**tool.read(path), field: bad})
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, message):
+                driver.status(self.release)
+            with self.assertRaisesRegex(ValueError, message):
+                driver.retain(self.release, self.root / "bad.zip", self.root)
+            path.write_bytes(saved)
+        saved = first.read_bytes()
+        first.write_bytes(b"corrupt")
+        with self.assertRaisesRegex(ValueError, "Retained archive changed"):
+            driver.status(self.release)
+        first.unlink()
+        with self.assertRaisesRegex(ValueError, "archive is missing"):
+            driver.status(self.release)
+        first.write_bytes(saved)
+
+    def test_mode_schema_and_upload_hosting_refusals(self):
+        state = self.prepare()
+        for action in (
+            lambda: driver.command(self.release, "worker-version", hosting=self.fresh_hosting()),
+            lambda: driver.runnable(self.release, "worker-version", self.fresh_hosting()),
+        ):
+            with self.assertRaisesRegex(ValueError, "Worker upload"):
+                action()
+        self.run_stage("worker-version")
+        self.gate()
+        legacy = self.fresh_hosting(schema="maimai-hosting-check-2")
+        with self.assertRaisesRegex(ValueError, "schema-3 hosting"):
+            driver.runnable(self.release, "worker-deploy", legacy)
+        receipt = self.run_stage("worker-deploy", record=False)
+        good = tool.read(receipt)
+        bad = json.loads(json.dumps(good))
+        bad["worker_observed"]["schema"] = "maimai-hosting-check-2"
+        self.replace(receipt, bad)
+        self.replace(self.release / "command-0002.json", bad)
+        with self.assertRaisesRegex(ValueError, "schema-3 observation"):
+            self.record("worker-deploy", receipt)
+        self.replace(receipt, good)
+        self.replace(self.release / "command-0002.json", good)
+        approval = self.approval("worker-rollback", recovery=True)
+        with self.assertRaisesRegex(ValueError, "schema-3 hosting"):
+            driver.command(
+                self.release,
+                "worker-rollback",
+                approval,
+                self.fresh_hosting(schema="maimai-hosting-check-2"),
+            )
+        # Isolate the common driver's mode dispatch from unrelated both-hosts records.
+        both = {
+            **state,
+            "schema": driver.SCHEMA,
+            "spec": {**state["spec"], "release_mode": "both-hosts"},
+        }
+        with patch.object(driver, "load", return_value=(self.release, both, {}, {})):
+            with self.assertRaisesRegex(ValueError, "does not take --approval in both-hosts"):
+                driver.command(self.release, "worker-deploy", approval)
+            with self.assertRaisesRegex(ValueError, "outside the selected release mode"):
+                driver.command(self.release, "worker-rollback")
+        invalid = {**state["spec"]["worker"], "extra": True}
+        with self.assertRaisesRegex(ValueError, "takes exactly: .*zone_id"):
+            driver.validate_worker(invalid, mode="worker-only")
+
+    def test_retained_forward_records_are_revalidated(self):
+        self.forward()
+        for name, field, bad, message in (
+            ("transition-acceptance.json", "approved_by", "other", "Transition acceptance changed"),
+            (
+                "worker-version.json",
+                "version_id",
+                "77777777-7777-4777-8777-777777777777",
+                "output does not name this version",
+            ),
+            ("production-gate.json", "command", [], "Production gate changed"),
+            (
+                "worker-deployment.json",
+                "rollback_version",
+                "77777777-7777-4777-8777-777777777777",
+                "Worker deployment binding changed",
+            ),
+        ):
+            path = self.release / name
+            original = path.read_bytes()
+            self.replace(path, {**tool.read(path), field: bad})
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, message):
+                driver.status(self.release)
+            path.write_bytes(original)
+
+    def test_hosting_path_is_checked_and_recovery_gate_uses_one_time(self):
+        self.forward()
+        approval = self.approval("worker-rollback", recovery=True)
+        hosting = self.fresh_hosting()
+        original_checked = tool.checked
+
+        def checked(path):
+            if Path(path) == hosting:
+                raise ValueError("Filesystem redirects are not permitted: fixture")
+            return original_checked(path)
+
+        with patch.object(tool, "checked", side_effect=checked):
+            with self.assertRaisesRegex(ValueError, "Filesystem redirects"):
+                driver.command(self.release, "worker-rollback", approval, hosting)
+        state = driver.load(self.release)[1]
+        edge = driver.moment(tool.read(hosting)["observed_at"]) + timedelta(minutes=15)
+        with (
+            patch.object(driver, "not_ahead"),
+            patch.object(driver, "clock", side_effect=[edge, edge + timedelta(seconds=1)]) as clock,
+        ):
+            worker_release.command(self.release, state, "worker-rollback", approval, hosting)
+        self.assertEqual(clock.call_count, 1)
+        gate = tool.read(self.release / "worker-action-0001-gate.json")
+        self.assertEqual(gate["created_at"], site_worker.stamp(edge))
+        with patch.object(tool, "checked", side_effect=checked):
+            with self.assertRaisesRegex(ValueError, "Filesystem redirects"):
+                worker_release.runnable(self.release, state, "worker-rollback", hosting, edge)
+
+    def test_capacity_time_hash_profile_and_retained_evidence(self):
+        from maimai_intelligence import publication_capacity
+
+        real_read = publication_capacity.read_capacity_review
+        real_prepare = data.prepare
+        started = driver.clock()
+        preparation_checks = []
+
+        def slow_prepare(args):
+            before = read.call_count
+            real_prepare(args)
+            preparation_checks.extend(
+                call
+                for call in read.call_args_list[before:]
+                if Path(call.args[0]) == Path(args.run) / "capacity/review.json"
+            )
+            clock.return_value = started + timedelta(days=2)
+
+        with (
+            patch.object(publication_capacity, "read_capacity_review", wraps=real_read) as read,
+            patch.object(driver, "clock", return_value=started) as clock,
+            patch.object(data, "prepare", side_effect=slow_prepare),
+        ):
+            state = self.prepare("catalog")
+        prepared = tool.read(self.release / "preparation.json")
+        self.assertEqual(state["capacity_checked_at"], prepared["capacity_checked_at"])
+        self.assertEqual(len(preparation_checks), 1)
+        checked_at = preparation_checks[0].kwargs["now"]
+        self.assertEqual(driver.moment(prepared["capacity_checked_at"]), checked_at)
+        self.assertLess(checked_at, clock.return_value)
+        self.run_stage("worker-version")
+        with patch.object(driver, "clock", return_value=checked_at + timedelta(days=2)):
+            worker_release.approval_binding(self.release, state)
+        for field, value in (
+            ("capacity_checked_at", (checked_at - timedelta(hours=1)).isoformat()),
+            ("capacity_review_sha256", "f" * 64),
+        ):
+            with (
+                self.subTest(field=field),
+                self.assertRaisesRegex(ValueError, "Capacity preparation binding changed"),
+            ):
+                worker_release.approval_binding(self.release, {**state, field: value})
+        review_path = self.release / "capacity/review.json"
+        review = real_read(review_path, state["capacity_review_sha256"], now=checked_at)
+        wrong_profile = SimpleNamespace(
+            profile=SimpleNamespace(name="pages-paid-100000"), receipt=review.receipt
+        )
+        with patch.object(publication_capacity, "read_capacity_review", return_value=wrong_profile):
+            with self.assertRaisesRegex(ValueError, "Capacity profile differs"):
+                worker_release.approval_binding(self.release, state)
+        for path in sorted((self.release / "capacity").iterdir()):
+            original = path.read_bytes()
+            path.write_bytes(original + b" ")
+            with self.subTest(file=path.name), self.assertRaisesRegex(ValueError, "hash|integrity"):
+                worker_release.approval_binding(self.release, state)
+            path.write_bytes(original)
+
+    def test_capacity_copy_cannot_change_after_preparation(self):
+        real_prepare = data.prepare
+
+        def changed(args):
+            real_prepare(args)
+            path = Path(args.run) / "capacity/review.json"
+            path.write_bytes(path.read_bytes() + b" ")
+
+        with patch.object(data, "prepare", side_effect=changed):
+            with self.assertRaisesRegex(
+                ValueError, "Copied capacity review differs from preparation"
+            ):
+                self.prepare("catalog")
+        self.assertFalse((self.release / "driver.json").exists())
+
+    def test_unrecorded_unexpected_target_manifest_and_live_checks(self):
+        self.prepare()
+        self.run_stage("worker-version")
+        self.gate()
+        other = "77777777-7777-4777-8777-777777777777"
+        self.run_stage(
+            "worker-deploy", record=False, output=fixtures.deploy_transcript(other, self.VERSION)
+        )
+        state = driver.load(self.release)[1]
+        source, target = worker_release.recovery_source(self.release, state, None)
+        self.assertEqual(target, other)
+        approval = {
+            **worker_release.approval_binding(self.release, state),
+            "approved_by": "Adam",
+            "approved": True,
+            "approved_at": runner.now(),
+            "evidence": "Invented approval",
+            "stage": "worker-rollback",
+            "target_version": other,
+            "current_version": self.VERSION,
+            "source": source,
+            "previous_action_sha256": None,
+            "history_check": "Invented history",
+            "target_manifest_sha256": driver.digest(self.release / "public/manifest.json"),
+        }
+        path = self.root / "unexpected.json"
+        self.replace(path, approval)
+        with self.assertRaisesRegex(ValueError, "must differ from the candidate"):
+            driver.command(self.release, "worker-rollback", path, self.fresh_hosting())
+        self.replace(path, {**approval, "target_manifest_sha256": "f" * 64})
+        driver.command(self.release, "worker-rollback", path, self.fresh_hosting())
+        receipt = self.run_stage("worker-rollback", target=other, record=False)
+        with self.assertRaisesRegex(ValueError, "Rollback manifest differs"):
+            self.record("worker-rollback", receipt, other)
+        self.assertFalse((self.release / "worker-action-0001.json").exists())
+
     def test_interface_and_catalog_flow_restore_without_pages_records(self):
         for kind in ("interface", "catalog"):
             with self.subTest(kind=kind):
                 if kind == "catalog":
                     self.release = self.root / "catalog"
                     original = self.arguments
-                    self.arguments = lambda original=original: original("catalog")
+                    self.arguments = lambda name="catalog", original=original: original(name)
                     self.live = self.worker["base_version"]
                 self.forward(kind)
                 value = tool.read(self.release / "worker-deployment.json")
@@ -243,6 +696,26 @@ class WorkerFlows(unittest.TestCase):
                 base = restored / self.release.name
                 self.assertEqual(tool.baseline(base)[1], tool.baseline(self.release)[1])
                 site_worker.worker_base(base, {**self.worker, "base_version": self.VERSION})
+                original_base, original_worker, original_acceptance = (
+                    self.base,
+                    self.worker,
+                    self.acceptance,
+                )
+                self.base = base
+                self.worker = {**self.worker, "base_version": self.VERSION}
+                self.acceptance = base / "transition-acceptance.json"
+                self.write_hosting()
+                args = self.arguments("next-" + kind)
+                tool.prepare(args)
+                next_prepared = tool.read(args.release / "preparation.json")
+                self.assertEqual(next_prepared["base_version"], self.VERSION)
+                self.assertEqual(next_prepared["base_release"], str(base))
+                self.base, self.worker, self.acceptance = (
+                    original_base,
+                    original_worker,
+                    original_acceptance,
+                )
+                self.write_hosting()
                 self.assertIn("retained archive verified", driver.status(self.release)["complete"])
                 retention = self.release / "retention.json"
                 saved = retention.read_bytes()
@@ -293,10 +766,16 @@ class WorkerFlows(unittest.TestCase):
         path = self.approval()
         good = tool.read(path)
         for field in good:
-            if field in ("approved_at", "evidence"):
-                continue
-            self.replace(path, {**good, field: "tampered"})
-            with self.subTest(field=field), self.assertRaises(ValueError):
+            bad = "tampered"
+            message = "Approval binding changed"
+            if field == "approved_at":
+                bad = (driver.clock() - timedelta(days=1)).isoformat()
+                message = "Approval predates checked evidence"
+            elif field in ("evidence", "approved_by", "approved"):
+                bad = " "
+                message = "Record Adam's actual approval"
+            self.replace(path, {**good, field: bad})
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, message):
                 driver.command(self.release, "worker-deploy", path)
         self.replace(path, good)
         driver.command(self.release, "worker-deploy", path)
@@ -313,14 +792,22 @@ class WorkerFlows(unittest.TestCase):
                 driver.runnable(self.release, "worker-deploy", self.fresh_hosting(**changes))
         fresh = self.fresh_hosting()
         plan = driver.runnable(self.release, "worker-deploy", fresh)
+        now = driver.clock()
         with (
             patch.object(driver, "runnable", return_value=plan),
-            patch.object(driver, "clock", return_value=driver.clock() + timedelta(minutes=16)),
-            patch.object(runner.subprocess, "Popen") as spawn,
+            patch.object(
+                driver,
+                "clock",
+                side_effect=[now, now + timedelta(minutes=16), now + timedelta(minutes=16)],
+            ),
+            patch.object(
+                runner.subprocess, "Popen", side_effect=AssertionError("Launch after expiry")
+            ) as spawn,
             self.assertRaisesRegex(ValueError, "15 minutes"),
         ):
             runner.run(self.release, "worker-deploy", self.root / "never.json", fresh)
         spawn.assert_not_called()
+        self.assertEqual(tool.read(self.release / "command-0002.json")["outcome"], "not-started")
         receipt = self.run_stage("worker-deploy", record=False)
         good = tool.read(receipt)
         for location in ("worker_observed", "preparation_observed"):
@@ -328,9 +815,19 @@ class WorkerFlows(unittest.TestCase):
                 value = json.loads(json.dumps(good))
                 value[location][field] = "tampered"
                 self.replace(receipt, value)
-                with self.subTest(location=location, field=field), self.assertRaises(ValueError):
+                self.replace(self.release / "command-0003.json", value)
+                message = (
+                    "Receipt preparation observation changed"
+                    if location == "preparation_observed"
+                    else "Worker-only.*(observation|schema)"
+                )
+                with (
+                    self.subTest(location=location, field=field),
+                    self.assertRaisesRegex(ValueError, message),
+                ):
                     self.record("worker-deploy", receipt)
         self.replace(receipt, good)
+        self.replace(self.release / "command-0003.json", good)
         self.record("worker-deploy", receipt)
 
     def test_recorded_rollback_rollforward_and_second_rollback(self):
@@ -361,9 +858,13 @@ class WorkerFlows(unittest.TestCase):
         changed = tool.read(gate)
         changed["approval"]["account_id"] = "f" * 32
         self.replace(gate, changed)
-        with self.assertRaises(ValueError):
+        record = self.release / "worker-action-0001.json"
+        original_record = record.read_bytes()
+        self.replace(record, {**tool.read(record), "gate_sha256": driver.digest(gate)})
+        with self.assertRaisesRegex(ValueError, "Approval binding changed"):
             driver.status(self.release)
         gate.write_bytes(original_gate)
+        record.write_bytes(original_record)
         with self.assertRaises(ValueError):
             driver.retain(self.release, self.root / "rolled-back.zip", self.root)
 
@@ -463,12 +964,23 @@ class WorkerFlows(unittest.TestCase):
             "source": source,
             "previous_action_sha256": None,
             "history_check": "invented retained target check",
-            "target_manifest_sha256": driver.digest(self.base / "public/manifest.json"),
+            "target_manifest_sha256": "f" * 64,
         }
         path = self.root / "rollback-approval.json"
         self.replace(path, approval)
         driver.command(self.release, "worker-rollback", path, self.fresh_hosting())
-        self.run_stage("worker-rollback", target=other)
+        original_checks = self.checks
+
+        def target_checks(stage):
+            path = original_checks(stage)
+            self.replace(
+                path,
+                {**tool.read(path), "manifest_sha256": "f" * 64, "live_manifest_sha256": "f" * 64},
+            )
+            return path
+
+        with patch.object(self, "checks", side_effect=target_checks):
+            self.run_stage("worker-rollback", target=other)
         self.assertEqual(tool.read(self.release / "worker-action-0001.json")["version_id"], other)
 
     def test_capacity_review_from_real_worker_only_driver_records(self):

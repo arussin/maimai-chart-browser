@@ -20,12 +20,9 @@ import argparse
 import hashlib
 import json
 import os
+import sys
 import zipfile
 from pathlib import Path
-
-from scripts import prepare_interface_release as tool
-from scripts import release_driver as driver
-from scripts import worker_release
 
 ROOT = r"C:\DevCache\projects\maimai-chart-browser-registry"
 SKIP = {".wrangler", "cache", "node_modules"}
@@ -46,11 +43,22 @@ def main():
     )
     if os.path.exists(target):
         raise SystemExit("Refusing to overwrite " + target)
+    for required in ("public", "inventory.json.gz", "preparation.json"):
+        if not os.path.exists(os.path.join(release, required)):
+            raise SystemExit("Not a complete release folder; missing " + required)
     facts = None
-    prepared = tool.read(Path(release) / "preparation.json")
+    with open(os.path.join(release, "preparation.json"), encoding="utf-8") as stream:
+        prepared = json.load(stream)
     if prepared.get("release_mode", "both-hosts") == "worker-only":
+        # Path invocation has scripts/, not the repository or src/, on sys.path.
+        source = Path(__file__).resolve().parents[1]
+        sys.path[:0] = [str(source), str(source / "src")]
+        from scripts import release_driver as driver
+        from scripts import worker_release
+
         release_folder, state, _, _ = driver.load(Path(release))
         worker_release.retained_chain(release_folder, state)
+        worker_release.retentions(release_folder, state)
         facts = worker_release.deployment(release_folder, state)
     deployment = "worker-deployment.json" if facts else "deployment.json"
     for required in ("public", "inventory.json.gz", "preparation.json", deployment):

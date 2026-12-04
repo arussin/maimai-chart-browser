@@ -39,26 +39,36 @@ def preparation(release, spec, value, *, retained=False):
         tool.require(value.get("candidate_run") == spec["run"], "Catalog candidate differs")
 
 
-def approval_binding(release, state):
+def capacity_binding(release, state):
     prepared = tool.read(release / "preparation.json")
     capacity = {}
     if state["spec"]["kind"] == "catalog":
         from maimai_intelligence.publication_capacity import read_capacity_review
 
         path = release / "capacity/review.json"
-        # Recheck integrity at the historical preparation observation, not at the
-        # time an archive is opened months later.
+        tool.require(
+            state.get("capacity_checked_at") == prepared.get("capacity_checked_at")
+            and state.get("capacity_review_sha256") == prepared.get("capacity_review_sha256"),
+            "Capacity preparation binding changed",
+        )
+        # Freshness belongs to preparation; later reads verify the same evidence.
         review = read_capacity_review(
             path, state["capacity_review_sha256"], now=d.moment(state["capacity_checked_at"])
         )
+        tool.require(review.profile.name == "workers-paid-100000", "Capacity profile differs")
         tool.require(
             review.receipt()["account_id"] == state["spec"]["worker"]["account_id"]
             and review.receipt()["worker"] == state["spec"]["worker"]["name"],
             "Capacity target changed",
         )
         capacity["capacity_review_sha256"] = state["capacity_review_sha256"]
+    return capacity
+
+
+def approval_binding(release, state):
+    prepared = tool.read(release / "preparation.json")
     return {
-        **capacity,
+        **capacity_binding(release, state),
         "release_mode": "worker-only",
         "environment": "production",
         "release": str(release),
@@ -203,25 +213,42 @@ def deployment(release, state, value=None, *, build=False):
     return expected
 
 
+def command_paths(release):
+    paths = sorted(release.glob("command-*.json"))
+    tool.require(
+        [p.name for p in paths] == [f"command-{i:04d}.json" for i in range(1, len(paths) + 1)],
+        "Command sequence has a gap",
+    )
+    return paths
+
+
 def first_deploy(release):
-    for path in sorted(release.glob("command-*.json")):
+    for path in command_paths(release):
         value = tool.read(path)
-        if value.get("stage") == "worker-deploy":
+        if value.get("stage") == "worker-deploy" and value.get("outcome") != "not-started":
             return path, value
     raise ValueError("Rollback requires the recorder's first deploy receipt")
 
 
 def recovery_source(release, state, history):
     recorded = release / "worker-deployment.json"
-    gates = action_paths(release)
-    original_source = tool.read(gates[0])["approval"]["source"]["record"] if gates else None
-    if recorded.exists() and original_source in (None, recorded.name):
+    if recorded.exists() and "recovery_record" not in tool.read(recorded):
         value = deployment(release, state)
         return {"record": recorded.name, "sha256": d.digest(recorded)}, value["rollback_version"]
     path, receipt = first_deploy(release)
     gate = production_gate(release, state)
     version = d.worker_version_record(release, state)["version_id"]
-    if receipt.get("outcome") == "completed":
+    observed = receipt.get("observed") or {}
+    replaced = observed.get("replaced")
+    readable = (
+        observed.get("deployed") == {"worker": state["spec"]["worker"]["name"], "version": version}
+        and isinstance(replaced, list)
+        and len(replaced) == 1
+        and replaced[0].get("percent") == 100
+        and d.is_uuid(replaced[0].get("version"))
+        and replaced[0]["version"] != version
+    )
+    if receipt.get("outcome") == "completed" and receipt.get("exit_code") == 0 and readable:
         d.checked_receipt(
             receipt,
             release,
@@ -248,7 +275,7 @@ def recovery_source(release, state, history):
         target = replaced[0]["version"]
     else:
         tool.require(
-            receipt.get("outcome") in ("started", "interrupted") and d.named(history),
+            receipt.get("outcome") in ("started", "interrupted", "completed") and d.named(history),
             "Interrupted deploy requires an explicit deployment history check",
         )
         # Verify the same command, account, preparation and fresh pre-launch reading even
@@ -282,6 +309,16 @@ def action_paths(release):
         == [f"worker-action-{i:04d}-gate.json" for i in range(1, len(paths) + 1)],
         "Recovery gate sequence has a gap",
     )
+    tool.require(
+        set(release.glob("worker-action-*.json"))
+        <= set(paths) | {action_record_path(p) for p in paths},
+        "Recovery record has no matching gate",
+    )
+    tool.require(
+        paths
+        or not any(tool.read(p).get("stage") == "worker-rollback" for p in command_paths(release)),
+        "Rollback command history has no recovery gates",
+    )
     return paths
 
 
@@ -298,6 +335,10 @@ def recovery_manifest(release, state, stage, target, approval):
         d.named(approval.get("history_check"))
         and site.valid_digest(approval.get("target_manifest_sha256")),
         "An unexpected replaced version needs its retained manifest hash and history check",
+    )
+    tool.require(
+        approval["target_manifest_sha256"] != d.digest(release / "public/manifest.json"),
+        "Rollback target manifest must differ from the candidate manifest",
     )
     return approval["target_manifest_sha256"]
 
@@ -490,11 +531,12 @@ def command(release, state, stage, approval, hosting):
             current = version if stage == "worker-rollback" else target
             target = target if stage == "worker-rollback" else version
             tool.require(target != current, "Rollback target is already live")
+            now = d.clock()
             seen = site.checked_hosting(
-                Path(hosting),
+                tool.checked(hosting),
                 state["spec"]["worker"],
                 d.PRODUCTION_HOST,
-                d.clock(),
+                now,
                 (current,),
                 site.MAX_ACTION_AGE,
             )
@@ -506,7 +548,7 @@ def command(release, state, stage, approval, hosting):
                 "approval": value,
                 "history_check": value.get("history_check"),
                 "worker_observed": seen,
-                "created_at": site.stamp(d.clock()),
+                "created_at": site.stamp(now),
                 "command": d.worker_argv(release, state, stage, target),
             }
             # Validate before writing, with the same bindings used by actions().
@@ -582,7 +624,7 @@ def runnable(release, state, stage, hosting, at):
         )
         tool.require(hosting is not None, "Give a fresh hosting check before deployment")
         observed = site.checked_hosting(
-            Path(hosting),
+            tool.checked(hosting),
             state["spec"]["worker"],
             d.PRODUCTION_HOST,
             at,
@@ -697,7 +739,47 @@ def latest_action_sha(release, state):
     return d.digest(action_record_path(latest[0])) if latest and latest[2] else None
 
 
+def retentions(release, state):
+    """Validate the whole archive chain, even when a later recovery is pending."""
+    last = retention_path(release)
+    if not last.exists():
+        return None
+    actions(release, state)
+    known = [None] + [
+        d.digest(action_record_path(path))
+        for path in action_paths(release)
+        if action_record_path(path).exists() and tool.read(path)["stage"] == "worker-deploy"
+    ]
+    facts = deployment(release, state)
+    previous, previous_index, value = None, -1, None
+    for path in [release / "retention.json", *sorted(release.glob("retention-*.json"))]:
+        value = tool.read(path)
+        tool.require(
+            value.get("schema") == "maimai-release-retention-2"
+            and value.get("release_mode") == "worker-only"
+            and value.get("environment") == "production"
+            and value.get("worker_deployment_sha256")
+            == d.digest(release / "worker-deployment.json")
+            and value.get("release_facts") == facts
+            and value.get("previous_retention_sha256") == previous,
+            "Retention binding changed",
+        )
+        try:
+            archive_sha = d.file_digest(value["archive"])
+        except OSError as error:
+            raise ValueError("Retained archive is missing or unreadable") from error
+        tool.require(archive_sha == value["archive_sha256"], "Retained archive changed")
+        action = value.get("latest_action_sha256")
+        tool.require(action in known, "Retained recovery binding changed")
+        index = known.index(action)
+        tool.require(index > previous_index, "Retention requires a new recorded recovery action")
+        previous, previous_index = d.digest(path), index
+    return value
+
+
 def status(release, state):
+    actions(release, state)
+    value = retentions(release, state)
     done = ["prepare"]
     for stage in d.stages(state):
         if stage == "worker-rollback":
@@ -719,30 +801,15 @@ def status(release, state):
         )
         if latest[2] is None or latest[1]["stage"] == "worker-rollback":
             return {"complete": done, "next_gate": "recovery"}
-    path = retention_path(release)
-    if not path.exists():
+    if value is None:
         return {"complete": done, "next_gate": "retain"}
-    value = tool.read(path)
-    tool.require(
-        value.get("schema") == "maimai-release-retention-2"
-        and value.get("release_mode") == "worker-only"
-        and value.get("environment") == "production"
-        and value.get("worker_deployment_sha256") == d.digest(release / "worker-deployment.json")
-        and value.get("release_facts") == deployment(release, state)
-        and d.file_digest(value["archive"]) == value["archive_sha256"],
-        "Retention binding changed",
-    )
-    known_actions = {None} | {
-        d.digest(action_record_path(path))
-        for path in action_paths(release)
-        if action_record_path(path).exists()
-    }
-    tool.require(
-        value.get("latest_action_sha256") in known_actions, "Retained recovery binding changed"
-    )
     if value.get("latest_action_sha256") != latest_action_sha(release, state):
         return {"complete": done, "next_gate": "retain"}
     return {
         "complete": [*done, "retained archive verified"],
         "next_gate": "update production record and WORKSPACE-RETENTION.md",
+        "records": [
+            "docs/OWNER_PUBLICATION.md (current production link)",
+            r"C:\Dev\maimai\WORKSPACE-RETENTION.md",
+        ],
     }

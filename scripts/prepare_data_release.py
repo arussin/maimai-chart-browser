@@ -156,7 +156,10 @@ def prepare(args):
                 "Invalid capacity evidence reference",
             )
             checked(review_path.parent / reference["path"])
-        reviewed = read_capacity_review(review_path, capacity.get("review_sha256"))
+        capacity_checked_at = tool.now()
+        reviewed = read_capacity_review(
+            review_path, capacity.get("review_sha256"), now=capacity_checked_at
+        )
         require(
             reviewed.receipt() == capacity
             and capacity.get("account_id") == worker_context["worker"]["account_id"]
@@ -413,6 +416,9 @@ def prepare(args):
         "remaining_gates": ["preview upload and checks", "Adam's approval before production"],
     }
     tool.worker_only_receipt(receipt, worker_context)
+    if worker_context is not None:
+        receipt["capacity_checked_at"] = capacity_checked_at.isoformat()
+        receipt["capacity_review_sha256"] = capacity["review_sha256"]
     save(release / "preparation.json", receipt)
     shown = {
         key: receipt[key]

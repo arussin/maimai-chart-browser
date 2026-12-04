@@ -14,7 +14,8 @@ Prepare candidates with explicit retained inputs, then assemble and publish thro
 [Owner publication](OWNER_PUBLICATION.md).
 
 After a driver publication, use a store **without `latest.json`**, with explicit
-`--previous-browser`, `--previous-public`, `--package` and `--registry`. The public
+`--previous-browser`, `--previous-public`, `--package` (or `--revision` for a full
+source update) and `--registry`. The public
 input is the current retained driver release's `public/`; browser, package and
 registry come from its retained catalog run (or the last catalog run for an
 interface-only release). The driver does not advance the legacy store pointer.

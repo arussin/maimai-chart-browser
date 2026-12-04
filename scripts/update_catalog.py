@@ -10,6 +10,7 @@ import argparse
 import json
 import re
 import subprocess
+import sys
 import urllib.request
 from pathlib import Path
 
@@ -48,7 +49,8 @@ OWNER = "arussin"
 PROJECT = "maimai-party"
 RETIRED_PUBLICATION = (
     "Direct catalog publish and refresh are retired. Use scripts/update_catalog.py prepare "
-    "with explicit --previous-browser, --previous-public, --package and --registry in a "
+    "with explicit --previous-browser, --previous-public, --package (or --revision for a "
+    "full source update) and --registry in a "
     "store without latest.json; assemble with scripts/prepare_data_release.py (or "
     "scripts/prepare_interface_release.py for interface changes), then use "
     "scripts/release_driver.py."
@@ -153,6 +155,12 @@ def refresh_latest(
 
 
 def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] in ("publish", "refresh"):
+        if "--help" in argv[1:] or "-h" in argv[1:]:
+            retired = argparse.ArgumentParser(description=RETIRED_PUBLICATION)
+            retired.parse_args(["--help"])
+        raise ValueError(RETIRED_PUBLICATION)
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     prepare = commands.add_parser(
@@ -182,13 +190,8 @@ def main(argv=None):
     prepare.add_argument(
         "--replay-sources", type=Path, help="Replay a retained source-captures.json offline"
     )
-    refresh = commands.add_parser(
-        "refresh", help="Retired; use prepare with explicit previous inputs"
-    )
-    refresh.add_argument("--store", type=Path, required=True)
-    refresh.add_argument("--offline", action="store_true")
-    refresh.add_argument("--replay-sources", type=Path)
-    for action in (prepare, refresh):
+    commands.add_parser("refresh", help="Retired; use prepare with explicit previous inputs")
+    for action in (prepare,):
         action.add_argument("--release-date", help="Explicit sitemap change date, YYYY-MM-DD")
         action.add_argument(
             "--export-artwork-source",
@@ -218,19 +221,10 @@ def main(argv=None):
         action.add_argument(
             "--capacity-sha256", help="Explicitly reviewed SHA256 of the capacity review"
         )
-    publish = commands.add_parser("publish", help="Retired; use the release driver")
-    publish.add_argument("run", type=Path)
-    publish.add_argument("--gh", default="gh")
-    publish.add_argument("--git", default="git")
-    publish.add_argument("--node", default="node")
-    publish.add_argument("--wrangler", default="node_modules/wrangler/bin/wrangler.js")
+    commands.add_parser("publish", help="Retired; use the release driver")
     args = vars(parser.parse_args(argv))
     action = args.pop("command")
-    if action in ("publish", "refresh"):
-        raise ValueError(RETIRED_PUBLICATION)
-    result = {"prepare": prepare_update, "refresh": refresh_latest, "publish": publish_update}[
-        action
-    ](**args)
+    result = {"prepare": prepare_update}[action](**args)
     print(str(result) if isinstance(result, Path) else json.dumps(result))
 
 

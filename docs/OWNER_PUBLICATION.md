@@ -24,7 +24,8 @@ Reuse the sealed release files; never rerun a stopped release executor.
 
 For catalog and mai-notes updates, use the [owner-run catalog workflow](CATALOG_UPDATES.md).
 It joins the source, metadata, analysis, link preparation, change report and
-verified Direct Upload stages. Ordinary interface-only releases can still reuse
+verified candidate preparation, followed by assembly and publication through the
+release driver. Ordinary interface-only releases can still reuse
 the accepted package with the commands below.
 
 ## Build-time Web Analytics
@@ -880,10 +881,12 @@ particular release; it does not prove a 100,000-file ceiling or a current paid
 subscription. A catalog preparation must verify the run's staged
 `capacity/review.json` and its three evidence files against the reviewed hash,
 the full `ready.release.capacity` receipt, the same account and the same Worker.
-It must use `workers-paid-100000`, and its 24-hour expiry still applies.
+It must use `workers-paid-100000`; its 24-hour freshness limit applies at preparation.
 
 `write_capacity_review.py --worker` accepts schema 2 or production schema 3,
-with either historical preparation mode and today's driver/deployment schemas.
+with either historical preparation mode: both-hosts uses driver/deployment schema
+1 and command receipt schema 2; Worker-only uses driver/deployment schema 2 and
+command receipt schema 3.
 It checks `inventory.json.gz` itself, its recorded hashes and count; it trusts
 that bound inventory and does not rehash `public/`. For a Worker-only base,
 the hosting check must supply its matching, valid `zone_id`, including in
@@ -1019,7 +1022,7 @@ the account-reading procedure above. Schema 3's plan remains only as reliable as
 the account reading copied into it.
 
 Version checks use the existing checks shape: `passed: true`, `manifest_sha256`,
-and positive `checks` entries describing browser acceptance and the comparison
+and positive `checks.browser` and `checks.comparison` entries describing browser acceptance and the comparison
 of this inventory at the version URL. Deployment checks additionally require
 `live_manifest_sha256`, `checks.comparison`, and `checks.deployment_status`.
 Observe the intended UUID alone at 100%, compare the production sample and
@@ -1041,8 +1044,8 @@ time follows the checked upload. There is no `preview_deployment`. The
 `upload-command --stage worker-deploy --approval ...` invocation writes
 `production-gate.json`, binding the exact promotion command. Repeating it accepts
 only identical inputs. The driver retains the transition file and, for catalog
-releases, the staged capacity review and evidence. Historical validation checks
-the review at the recorded preparation time, rather than expiring a valid archive.
+releases, the staged capacity review and evidence. Capacity evidence is checked
+for freshness at preparation and not again at deployment.
 
 `worker-version` accepts no `--hosting`: uploading changes no traffic. Its receipt
 carries the complete preparation observation and has no `not_before` gate.
@@ -1066,8 +1069,9 @@ that it replaced itself, as in the both-hosts procedure.
 
 Rollback uses `worker-rollback` through the same recorder. With a verified
 `worker-deployment.json`, its target is that record's `rollback_version`. Without
-that record, the first retained deploy receipt supplies its explicitly replaced
-UUID; an interrupted/started receipt instead requires an explicit history check
+that record, the first attempt that could have changed the account supplies its
+explicitly replaced UUID; attempts recorded as `not-started` are skipped.
+A started, interrupted, failed or unreadable attempt requires an explicit history check
 and uses the specification's base UUID. The release's uploaded UUID must be live
 alone at 100% before a new rollback approval is recorded. An unrelated live UUID,
 or the target already live, refuses a new gate. Repeating an existing pending
@@ -1075,7 +1079,8 @@ gate may find its target already live; retain that attempt and check it again.
 
 Rollback and later roll-forward approvals add `stage`, `target_version`,
 `current_version`, `target_manifest_sha256`, `source` (record filename and SHA256),
-`history_check` (null unless needed), and `previous_action_sha256` (null for the
+`history_check` (required for both rollback and roll-forward after an interrupted,
+failed or unreadable first deploy), and `previous_action_sha256` (null for the
 first action) to the forward approval bindings above. The source is the verified
 forward deployment or first deploy receipt. For the base target the manifest hash
 must equal the preparation's base manifest hash. If the forward deployment
@@ -1084,6 +1089,12 @@ explicit history explanation; neither an unqualified previous version nor a
 route deletion is a rollback target. Approval follows the source deployment or
 attempt and the preceding completed recovery, and binds the release folder,
 account, Worker, target and current version.
+
+`history_check` and an unexpected target's `target_manifest_sha256` are the
+owner's own statements, not checks: the former is requested when the first deploy
+cannot establish what happened, and both are requested for an unexpected replaced
+version. A different target UUID cannot use the candidate's own manifest hash;
+the post-rollback checks must match the attested target hash.
 
 ```text
 python -B -m scripts.release_driver upload-command --release RELEASE --stage worker-rollback --approval ROLLBACK_APPROVAL.json --hosting FRESH_HOSTING.json
@@ -1126,7 +1137,8 @@ The archiver independently validates that chain in place of `deployment.json`.
 `retention.json` uses `maimai-release-retention-2`, binding the archive digest,
 Worker deployment digest, latest recovery-record hash and full `release_facts`.
 After later recovery, retain again to a new archive; numbered
-`retention-NNNN.json` receipts preserve the original retention history.
+`retention-NNNN.json` receipts bind the previous receipt's hash and require a newly
+recorded recovery action. Status and retention validate every earlier receipt and archive.
 Retain public, planner-input,
 inventory, approvals, transition/capacity evidence and every attempt/action record;
 catalog runs also retain browser, package, registry and candidate receipts. An

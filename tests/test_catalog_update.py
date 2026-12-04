@@ -1,4 +1,7 @@
 import json
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,6 +15,38 @@ from scripts import update_catalog as update
 from tests.lab_fixture import write_package
 from tests.mai_notes_fixture import encoded
 from tests.test_export_artwork import export_fixture
+
+
+class RetiredCommands(unittest.TestCase):
+    def test_every_retired_cli_argument_form_names_the_replacement(self):
+        for command in ("publish", "refresh"):
+            for arguments in (
+                [],
+                ["some-run"],
+                ["--unknown"],
+                ["--store"],
+                ["--store", "store", "extra"],
+            ):
+                with self.subTest(command=command, arguments=arguments):
+                    result = subprocess.run(  # noqa: S603 -- offline retired entry point
+                        [sys.executable, "-B", "-m", "scripts.update_catalog", command, *arguments],
+                        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(update.RETIRED_PUBLICATION, result.stderr)
+                    self.assertNotIn("the following arguments are required", result.stderr)
+            with self.subTest(command=command, help=True):
+                result = subprocess.run(  # noqa: S603 -- offline help
+                    [sys.executable, "-B", "-m", "scripts.update_catalog", command, "--help"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("release_driver.py", result.stdout)
 
 
 class CatalogUpdateTests(unittest.TestCase):
