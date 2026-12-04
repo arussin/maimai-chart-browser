@@ -68,11 +68,12 @@ After each removal, run `check` naming the steps that are still applied.
 ## Watching the route take effect
 
 A change to a route or a deployed version does not reach every Cloudflare location at the
-same moment. Measured, each time from one location: the route on the test hostname about a
-second (November 28, 2026); a change of the deployed version on a test Worker in this zone
-once about ten seconds, during which old and new answers alternated, and once under a
-second (December 3 and 4, 2026). How long the production route takes everywhere is not
-known.
+same moment. Measured, each time from one location: the route on the test hostname took
+one to three seconds to take effect when added and about a second when deleted
+(November 28, 2026); five changes of the deployed version on a test Worker in this zone
+took from under a second, some with one answer of the old version after a new one, to
+about ten seconds of old and new answers in turn (December 3 and 4, 2026). How long the
+production route takes everywhere is not known.
 
 So after the route is created, and again after it is deleted, read the hostname
 repeatedly for at least a minute and expect both hosts to answer in turn at first. Judge
@@ -90,7 +91,9 @@ assets in this zone (November 29 and December 1, 2026):
 | `cf-cache-status` | `DYNAMIC` | `HIT` or `MISS` |
 
 Read them with a scripted `GET` that runs nothing, not in a browser: a page loaded in a
-browser counts as a visit, and loading `/support` in a browser starts a real checkout. For
+browser counts as a visit, and loading `/support` in a browser starts a real checkout. Send
+the client name the comparison tools use, `Maimai-Verification/1`, which the traffic policy
+leaves out of visit counts; a client name the policy does not know would be counted. For
 the support page and the other Workers on the hostname, a scripted `GET` is also the check:
 `/support` answers 200 with the Worker's headers above, and one address under each more
 specific route still answers as it did before the cutover.
@@ -231,9 +234,13 @@ reading no more than 15 minutes old. The four redirect rules are four requests,
 and a step can stop part-way; something else may have changed. `recover` never approves
 anything. It says, for each step, whether it is absent, complete or there in part, gives
 the requests that remove whatever of the plan is there, and lists what is wrong. The
-route's rollback is given even when the rules have drifted. A route that is there while a
-rule step is absent, there in part or changed is listed as a problem, with the instruction
-to delete the route first: the Worker is answering visitors without those rules.
+route's rollback is given even when the rules have drifted. A route to the site Worker
+that is there while a rule step is absent, there in part or changed is listed as a
+problem, with the instruction to delete the route first: the Worker is answering visitors
+without those rules. That holds for a route that is not the planned one too (another
+spelling of the pattern, or an earlier route changed to name the site Worker); such a
+route is reported and is not among the requests offered, which remove only what the plan
+put there.
 
 ## What this does not show
 

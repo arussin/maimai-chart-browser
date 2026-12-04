@@ -549,6 +549,12 @@ def zone_state(value: dict[str, Any], reading: dict[str, Any]) -> dict[str, Any]
         problems.append("The zone has a route that was neither there before nor planned")
     states["route"] = {
         "state": "absent" if not ours else "complete" if len(ours) == 1 else "partial",
+        # Also true for a route that is not the planned one: another spelling of the
+        # pattern, or an earlier route changed to name the site Worker.
+        "reaches_worker": any(
+            route["script"] == worker and site_worker.route_reaches(route["pattern"], host)
+            for route in reading["route"]
+        ),
         "undo": [
             {"method": "DELETE", "path": f"/zones/{zone}/workers/routes/{route['id']}"}
             for route in ours
@@ -632,16 +638,16 @@ def recover(args: argparse.Namespace) -> dict[str, Any]:
     there in whole or in part, the requests that remove what is there, and what is wrong."""
     record, state = opened(args)
     problems = [problem for step in STEPS for problem in state["steps"][step]["problems"]]
-    # A route that is there at all sends visitors to the Worker; a rule step protects them
-    # only when the whole of it is there.
+    # Any route to the site Worker sends visitors to it, the planned one or not; a rule step
+    # protects them only when the whole of it is there.
     found = {step: state["steps"][step]["state"] for step in STEPS}
     present = [step for step in PHASES if found[step] == "complete"]
-    if found["route"] != "absent":
+    if found["route"] != "absent" or state["steps"]["route"]["reaches_worker"]:
         present.append("route")
     lacking = rules_the_route_lacks(present)
     if lacking:
         problems.append(
-            "The route is on the zone without the whole of "
+            "A route to the site Worker is on the zone without the whole of "
             + " and ".join(lacking)
             + ": the Worker is answering visitors without those rules. Delete the route first"
         )

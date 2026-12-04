@@ -544,11 +544,12 @@ repeated deploy of the approved version should find it already at 100%, which
 is the `repeated_deploy` case above. That last case was run against Wrangler
 4.135.0 on a test Worker on December 3, 2026: the command exited 0, its output
 named the same version as deployed and as replaced, the deployment history
-gained an entry, the site's answers did not change, and the recorder's check
-of the replaced version asked for the `repeated_deploy` explanation. What has
-not been run is the rest of that recovery: a repeat recorded with its
-explanation and carried through to `retain`. Never repeat a deploy that
-`record` refused because of the version it replaced.
+gained an entry, the site's answers did not change, and the driver's check of
+the replaced version, given the facts read from that output, asked for
+`first_attempt_replaced` and the `repeated_deploy` explanation. What has not
+been run is a repeat through `scripts/run_release_command.py` itself, recorded
+with its explanation and carried through to `retain`. Never repeat a deploy
+that `record` refused because of the version it replaced.
 
 **When Pages production is published and the Worker deploy cannot be
 recorded,** `status` stays at "Worker deploy and checks" and `retain` refuses.

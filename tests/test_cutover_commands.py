@@ -730,7 +730,7 @@ class CutoverCommands(unittest.TestCase):
                 self.assertEqual(
                     record["problems"],
                     [
-                        "The route is on the zone without the whole of "
+                        "A route to the site Worker is on the zone without the whole of "
                         + lacking
                         + ": the Worker is answering visitors without those rules. Delete the"
                         " route first"
@@ -749,7 +749,7 @@ class CutoverCommands(unittest.TestCase):
         # still a route.
         reading = after(cutover.STEPS, partial=3)
         self.assertIn(
-            "The route is on the zone without the whole of redirect-rules: ",
+            "A route to the site Worker is on the zone without the whole of redirect-rules: ",
             self.recover(reading, planned)["problems"][0],
         )
         reading = after(("route",))
@@ -759,6 +759,46 @@ class CutoverCommands(unittest.TestCase):
         self.assertIn(
             "without the whole of redirect-rules and missing-address-header", record["problems"][0]
         )
+        # The header rule changed under the route counts as much as the redirect rules.
+        reading = after(cutover.STEPS)
+        reading["response_header_ruleset"]["rules"][0]["enabled"] = False
+        self.assertIn(
+            "A route to the site Worker is on the zone without the whole of"
+            " missing-address-header: ",
+            self.recover(reading, planned)["problems"][-1],
+        )
+        # A route that is not the planned one still sends visitors to the Worker: another
+        # spelling of the pattern, or an earlier route changed to name the site Worker. It is
+        # reported, and it is not offered for removal as the plan's own.
+        for change in ("spelling", "earlier"):
+            with self.subTest(change=change):
+                reading = after(("redirect-rules",))
+                if change == "spelling":
+                    reading["routes"].append(
+                        route(401, "https://MAIMAI.PARTY/*", ROUTE_BODY["script"])
+                    )
+                else:
+                    reading["routes"][1]["script"] = ROUTE_BODY["script"]
+                record = self.recover(reading, planned)
+                self.assertEqual(record["steps"]["route"], "absent")
+                self.assertNotIn("route", record["undo"])
+                self.assertEqual(
+                    record["problems"][-1],
+                    "A route to the site Worker is on the zone without the whole of"
+                    " missing-address-header: the Worker is answering visitors without those"
+                    " rules. Delete the route first",
+                )
+        # A route to the site Worker for another hostname is not this site's concern here.
+        reading = after(())
+        reading["routes"].append(route(401, "other.example/*", ROUTE_BODY["script"]))
+        self.assertNotIn("answering visitors", " ".join(self.recover(reading, planned)["problems"]))
+        # The refusal comes from the steps named, before anything is read: it is the same on
+        # a zone that holds all three steps and with a reading too old to be used.
+        self.refused("The route is named as applied without ", after(cutover.STEPS), ("route",))
+        stale = after(("route",))
+        stale["read_at"] = "2026-12-01T09:00:00Z"
+        self.refused("The route is named as applied without ", stale, ("route",), planned)
+        self.refused("15 minutes", stale, cutover.STEPS, planned)
         # Without the route, rules in any part are no problem of this kind.
         for steps in ((), ("redirect-rules",), ("missing-address-header",), cutover.STEPS[:2]):
             self.assertEqual(self.recover(after(steps), planned)["problems"], [])
@@ -873,8 +913,8 @@ class CutoverCommands(unittest.TestCase):
                 "The zone has a rule that was neither there before nor planned: redirect-rules",
                 "The zone has a route that was neither there before nor planned",
                 # The redirect rules are no longer there as planned, and the route is.
-                "The route is on the zone without the whole of redirect-rules: the Worker is"
-                " answering visitors without those rules. Delete the route first",
+                "A route to the site Worker is on the zone without the whole of redirect-rules:"
+                " the Worker is answering visitors without those rules. Delete the route first",
                 "A ruleset in another phase was added, changed or removed",
             ],
         )
