@@ -225,25 +225,42 @@ def command_paths(release):
 def first_deploy(release):
     for path in command_paths(release):
         value = tool.read(path)
-        if value.get("stage") == "worker-deploy" and value.get("outcome") != "not-started":
+        tool.require(isinstance(value, dict), "Not a command receipt")
+        if value.get("stage") != "worker-deploy":
+            continue
+        if value.get("outcome") == "not-started":
+            tool.require(
+                value.get("exit_code") is None
+                and value.get("observed") == {}
+                and value.get("output_lines") == 0,
+                "Not-started deploy receipt contains execution evidence",
+            )
+        else:
             return path, value
     raise ValueError("Rollback requires the recorder's first deploy receipt")
 
 
 def recovery_source(release, state, history):
     recorded = release / "worker-deployment.json"
-    if recorded.exists() and "recovery_record" not in tool.read(recorded):
-        value = deployment(release, state)
-        return {"record": recorded.name, "sha256": d.digest(recorded)}, value["rollback_version"]
+    if recorded.exists():
+        value = tool.read(recorded)
+        tool.require(isinstance(value, dict), "Not a Worker deployment record")
+        if "recovery_record" not in value:
+            value = deployment(release, state)
+            return {"record": recorded.name, "sha256": d.digest(recorded)}, value[
+                "rollback_version"
+            ]
     path, receipt = first_deploy(release)
     gate = production_gate(release, state)
     version = d.worker_version_record(release, state)["version_id"]
-    observed = receipt.get("observed") or {}
+    observed = receipt.get("observed", {})
+    tool.require(isinstance(observed, dict), "Receipt lacks what the command reported")
     replaced = observed.get("replaced")
     readable = (
         observed.get("deployed") == {"worker": state["spec"]["worker"]["name"], "version": version}
         and isinstance(replaced, list)
         and len(replaced) == 1
+        and isinstance(replaced[0], dict)
         and replaced[0].get("percent") == 100
         and d.is_uuid(replaced[0].get("version"))
         and replaced[0]["version"] != version
@@ -257,20 +274,6 @@ def recovery_source(release, state, history):
             gate["command"],
             receipt["finished_at"],
             gate["approval"]["approved_at"],
-        )
-        tool.require(
-            receipt["observed"].get("deployed")
-            == {"worker": state["spec"]["worker"]["name"], "version": version},
-            "First deploy receipt does not show the uploaded version deployed",
-        )
-        replaced = receipt["observed"].get("replaced")
-        tool.require(
-            isinstance(replaced, list)
-            and len(replaced) == 1
-            and replaced[0].get("percent") == 100
-            and d.is_uuid(replaced[0].get("version"))
-            and replaced[0]["version"] != version,
-            "First deploy receipt does not establish a rollback target",
         )
         target = replaced[0]["version"]
     else:
@@ -314,11 +317,25 @@ def action_paths(release):
         <= set(paths) | {action_record_path(p) for p in paths},
         "Recovery record has no matching gate",
     )
-    tool.require(
-        paths
-        or not any(tool.read(p).get("stage") == "worker-rollback" for p in command_paths(release)),
-        "Rollback command history has no recovery gates",
-    )
+    names = {p.name for p in paths}
+    for path in command_paths(release):
+        receipt = tool.read(path)
+        tool.require(isinstance(receipt, dict), "Not a command receipt")
+        bound = receipt.get("bound")
+        tool.require(isinstance(bound, dict), "Command receipt lacks its binding")
+        tool.require(
+            receipt.get("stage") != "worker-rollback"
+            or any(tool.read(p).get("stage") == "worker-rollback" for p in paths),
+            "Rollback command history has no recovery gates",
+        )
+        tool.require(
+            all(
+                name in names
+                for name in bound
+                if name.startswith("worker-action-") and name.endswith("-gate.json")
+            ),
+            "Command receipt references a missing recovery gate",
+        )
     return paths
 
 
@@ -336,8 +353,13 @@ def recovery_manifest(release, state, stage, target, approval):
         and site.valid_digest(approval.get("target_manifest_sha256")),
         "An unexpected replaced version needs its retained manifest hash and history check",
     )
+    candidate = d.digest(release / "public/manifest.json")
+    changed = (
+        state["spec"]["kind"] == "catalog"
+        or candidate != tool.read(release / "preparation.json")["base_manifest_sha256"]
+    )
     tool.require(
-        approval["target_manifest_sha256"] != d.digest(release / "public/manifest.json"),
+        not changed or approval["target_manifest_sha256"] != candidate,
         "Rollback target manifest must differ from the candidate manifest",
     )
     return approval["target_manifest_sha256"]
@@ -345,7 +367,17 @@ def recovery_manifest(release, state, stage, target, approval):
 
 def recovery_after(release, source):
     value = tool.read(release / source["record"])
-    return value.get("released_at") or value.get("finished_at") or value["started_at"]
+    after = value.get("released_at") or value.get("finished_at") or value["started_at"]
+    for path in command_paths(release):
+        receipt = tool.read(path)
+        # Roll-forwards belong to the numbered recovery chain, not the initial deploy.
+        if receipt.get("stage") == "worker-deploy" and not any(
+            name.startswith("worker-action-") and name.endswith("-gate.json")
+            for name in receipt["bound"]
+        ):
+            attempted = receipt.get("finished_at") or receipt.get("started_at")
+            after = max(after, attempted, key=d.moment)
+    return after
 
 
 def actions(release, state):
@@ -755,7 +787,8 @@ def retentions(release, state):
     for path in [release / "retention.json", *sorted(release.glob("retention-*.json"))]:
         value = tool.read(path)
         tool.require(
-            value.get("schema") == "maimai-release-retention-2"
+            isinstance(value, dict)
+            and value.get("schema") == "maimai-release-retention-2"
             and value.get("release_mode") == "worker-only"
             and value.get("environment") == "production"
             and value.get("worker_deployment_sha256")
@@ -763,6 +796,10 @@ def retentions(release, state):
             and value.get("release_facts") == facts
             and value.get("previous_retention_sha256") == previous,
             "Retention binding changed",
+        )
+        tool.require(
+            isinstance(value.get("archive"), str) and isinstance(value.get("archive_sha256"), str),
+            "Retention archive fields are missing or invalid",
         )
         try:
             archive_sha = d.file_digest(value["archive"])

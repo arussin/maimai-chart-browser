@@ -869,6 +869,7 @@ or manufacture Adam's approval.
 Worker-only preparation writes `maimai-interface-release-2` or
 `maimai-data-release-2`. These replace `base_deployment` with `base_version`,
 add `release_mode`, `environment`, `worker`, and `transition_acceptance_sha256`,
+plus `capacity_checked_at` and `capacity_review_sha256` for catalog releases,
 and replace `remaining_gates` with Worker version
 upload/checks, approval, Worker deployment/checks and Worker-only retention.
 Preparation alone writes no driver, command, deployment, approval or retention
@@ -1093,8 +1094,10 @@ account, Worker, target and current version.
 `history_check` and an unexpected target's `target_manifest_sha256` are the
 owner's own statements, not checks: the former is requested when the first deploy
 cannot establish what happened, and both are requested for an unexpected replaced
-version. A different target UUID cannot use the candidate's own manifest hash;
-the post-rollback checks must match the attested target hash.
+version. When the candidate changes the manifest (including catalog releases),
+a different target UUID cannot use the candidate's own manifest hash. An interface
+release that leaves the manifest unchanged may roll back to an unexpected version
+with the same manifest. The post-rollback checks must match the attested target hash.
 
 ```text
 python -B -m scripts.release_driver upload-command --release RELEASE --stage worker-rollback --approval ROLLBACK_APPROVAL.json --hosting FRESH_HOSTING.json
