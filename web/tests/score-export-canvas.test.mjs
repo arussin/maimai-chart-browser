@@ -851,3 +851,28 @@ test('lazy jacket resolution stays within the existing six-job pool and deduplic
   assert.equal(fixture.requests.length, 10);
   assert.equal(fixture.timers.size, 0);
 });
+
+test('a jacket resolver that fails is not asked again within the same export', async () => {
+  let asked = 0;
+  const fixture = loaderFixture(async () => {
+    asked += 1;
+    throw new Error('Script unavailable');
+  });
+  const charts = Array.from({ length: 20 }, (_, i) => ({ chartID: String(i) }));
+  assert.equal((await fixture.load(charts)).size, 0);
+  assert.equal(asked, 6, 'only the six charts already waiting reached the resolver');
+  assert.equal(fixture.fallbacks, 20, 'every chart is still reported as without its jacket');
+  assert.equal(fixture.requests.length, 0);
+  assert.equal(fixture.timers.size, 0);
+  // The next export starts afresh, so a script that has come back is found.
+  assert.equal((await fixture.load(charts)).size, 0);
+  assert.equal(asked, 12);
+  // With ordinary thumbnails in place, the larger jackets are an upgrade: one failure of
+  // their resolver leaves every thumbnail and asks no further.
+  asked = 0;
+  const thumbnails = await fixture.load(charts, {
+    jacketFallbackURL: () => '/media/' + 'e'.repeat(64) + '.webp',
+  });
+  assert.equal(thumbnails.size, 20);
+  assert.equal(asked, 6);
+});

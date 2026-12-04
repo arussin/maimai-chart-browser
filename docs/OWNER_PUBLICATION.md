@@ -600,10 +600,15 @@ upload makes another deployment of the same files; record the one the receipt
 names. A repeated version upload makes another version that serves nothing
 until deployed; check, approve and deploy the one the receipt names. A
 repeated deploy of the approved version should find it already at 100%, which
-is the `repeated_deploy` case above. That last case has not been run against
-Wrangler 4.135.0: every deploy in the retained runs replaced a different
-version. Rehearse it on a test Worker before relying on it. Never repeat a
-deploy that `record` refused because of the version it replaced.
+is the `repeated_deploy` case above. That last case was run against Wrangler
+4.135.0 on a test Worker on December 3, 2026: the command exited 0, its output
+named the same version as deployed and as replaced, the deployment history
+gained an entry, the site's answers did not change, and the driver's check of
+the replaced version, given the facts read from that output, asked for
+`first_attempt_replaced` and the `repeated_deploy` explanation. What has not
+been run is a repeat through `scripts/run_release_command.py` itself, recorded
+with its explanation and carried through to `retain`. Never repeat a deploy
+that `record` refused because of the version it replaced.
 
 **When Pages production is published and the Worker deploy cannot be
 recorded,** `status` stays at "Worker deploy and checks" and `retain` refuses.

@@ -95,10 +95,24 @@ async function jackets(
   } catch {
     /* Unknown releases retain their written version label. */
   }
+  // The resolver may load a script. Once it has failed for one chart it is not asked again
+  // in this export: the charts already waiting share that failure, the rest take it at
+  // once, and the next export starts afresh. Without this, each group of waiting charts
+  // would ask for the script again, and an export could come out with larger jackets for
+  // some charts only.
+  let resolverFailed = false;
   for (const chart of new Map(charts.map((chart) => [chart.chartID, chart])).values()) {
     const preferred = {
       key: 'jacket:' + chart.chartID,
-      resolve: () => options.jacketURL(chart),
+      resolve: async () => {
+        if (resolverFailed) throw new Error('Artwork resolution failed earlier in this export.');
+        try {
+          return await options.jacketURL(chart);
+        } catch (error) {
+          resolverFailed = true;
+          throw error;
+        }
+      },
       embedded: false,
     };
     if (options.jacketFallbackURL) {

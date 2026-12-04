@@ -110,42 +110,54 @@ test('only a chunk beside the importing file is retried', async () => {
   assert.deepEqual(asked, []);
 });
 
-test('the packaged build passes the export renderer to the retry in the form it reads', async () => {
-  // The retry takes the chunk's name from the loader's text. If the bundler stops writing
-  // it as `()=>import("./name-HASH.js")`, or the export stops going through the retry, the
-  // second try silently becomes the plain import again.
-  const assets = fileURLToPath(new URL('../../src/maimai_intelligence/assets/', import.meta.url));
-  const manifest = JSON.parse(await readFile(assets + 'browser-assets.json', 'utf8'));
-  const renderer = Object.keys(manifest.assets).filter((path) =>
-    path.startsWith('browser/score-export-canvas-'),
-  );
-  assert.equal(renderer.length, 1);
-  const name = renderer[0].slice('browser/'.length);
-  const loader = '()=>import("./' + name + '")';
-  const holders = [];
-  for (const path of Object.keys(manifest.assets)) {
-    if (!path.startsWith('browser/') || path.startsWith('browser/browser-offline-')) continue;
-    if ((await readFile(assets + path, 'utf8')).includes(loader)) holders.push(path);
-  }
-  assert.equal(holders.length, 1, 'one hosted chunk holds the renderer loader');
-  const text = await readFile(assets + holders[0], 'utf8');
-  // The loader is the argument of one function, and that function is the retry.
-  const at = text.indexOf(loader);
-  const wrapper = /([\w$]+)\($/.exec(text.slice(0, at))?.[1];
-  assert.ok(wrapper, 'the loader is passed straight to a function');
-  assert.equal(text[at + loader.length], ')', 'as its only argument');
-  const defined = text.indexOf('function ' + wrapper + '(');
-  assert.notEqual(defined, -1);
-  assert.ok(
-    text.slice(defined, defined + 400).includes('"?retry="'),
-    'the function the loader is passed to is the retry',
-  );
-  let asked;
-  const load = retryableImport(
-    new Function('return ' + loader)(),
-    (address) => ((asked = address), failing()),
-  );
-  await assert.rejects(load());
-  await assert.rejects(load());
-  assert.equal(asked, './' + name + '?retry=1');
-});
+// The retry takes the chunk's name from the loader's text. If the bundler stops writing it as
+// `()=>import("./name-HASH.js")`, or one of these stops going through the retry, its second
+// try silently becomes the plain import again.
+for (const [what, prefix] of [
+  ['the export renderer', 'score-export-canvas-'],
+  ['the export jackets', 'export-artwork-'],
+  ['the DXRating file metadata', 'import-dxrating-metadata-'],
+  ['the provider import', 'import-provider-'],
+])
+  test('the packaged build passes ' + what + ' to the retry in the form it reads', async () => {
+    const assets = fileURLToPath(new URL('../../src/maimai_intelligence/assets/', import.meta.url));
+    const manifest = JSON.parse(await readFile(assets + 'browser-assets.json', 'utf8'));
+    const chunks = Object.keys(manifest.assets).filter((path) =>
+      path.startsWith('browser/' + prefix),
+    );
+    assert.equal(chunks.length, 1);
+    const name = chunks[0].slice('browser/'.length);
+    const loader = '()=>import("./' + name + '")';
+    const holders = [];
+    let plain = 0;
+    for (const path of Object.keys(manifest.assets)) {
+      if (!path.startsWith('browser/') || path.startsWith('browser/browser-offline-')) continue;
+      const source = await readFile(assets + path, 'utf8');
+      if (source.includes(loader)) holders.push(path);
+      // Any mention of the file: a static import of the same chunk elsewhere would evaluate
+      // it a second time under its plain address after a retry had loaded it under another.
+      plain += source.split('"./' + name + '"').length - 1;
+    }
+    assert.equal(holders.length, 1, 'one hosted chunk holds the loader');
+    assert.equal(plain, 1, 'and nothing else imports the chunk, past the retry or statically');
+    const text = await readFile(assets + holders[0], 'utf8');
+    // The loader is the argument of one function, and that function is the retry.
+    const at = text.indexOf(loader);
+    const wrapper = /([\w$]+)\($/.exec(text.slice(0, at))?.[1];
+    assert.ok(wrapper, 'the loader is passed straight to a function');
+    assert.equal(text[at + loader.length], ')', 'as its only argument');
+    const defined = text.indexOf('function ' + wrapper + '(');
+    assert.notEqual(defined, -1);
+    assert.ok(
+      text.slice(defined, defined + 400).includes('"?retry="'),
+      'the function the loader is passed to is the retry',
+    );
+    let asked;
+    const load = retryableImport(
+      new Function('return ' + loader)(),
+      (address) => ((asked = address), failing()),
+    );
+    await assert.rejects(load());
+    await assert.rejects(load());
+    assert.equal(asked, './' + name + '?retry=1');
+  });

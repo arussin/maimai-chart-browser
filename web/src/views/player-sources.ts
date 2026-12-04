@@ -19,6 +19,9 @@ import type { DiagnosticSink } from '../diagnostic-contract';
 import { beginDiagnostic } from '../runtime/operation-diagnostics';
 import { DiagnosticError, diagnosticError } from '../runtime/diagnostic-error';
 import { sourceRequest, sourceJSON, workerReason } from '../runtime/source-transport';
+import { retryableImport } from '../runtime/retry-import';
+// A second try after a failed load asks for the script under a new address (retry-import.ts).
+const importProvider = retryableImport(() => import('../runtime/import-provider'));
 interface SavedConnection extends SourceConnection {
   schemaVersion: number;
   region: string;
@@ -282,7 +285,7 @@ export function createPlayerSources(ports: SourcesPorts) {
           'The source now identifies a different player. Import it again to confirm the switch.',
           'account_mismatch',
         );
-      const { normalizeImportDocument } = await import('../runtime/import-provider');
+      const { normalizeImportDocument } = await importProvider();
       try {
         data = await normalizeImportDocument(
           core,
