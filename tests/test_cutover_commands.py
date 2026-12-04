@@ -792,6 +792,35 @@ class CutoverCommands(unittest.TestCase):
         reading = after(())
         reading["routes"].append(route(401, "other.example/*", ROUTE_BODY["script"]))
         self.assertNotIn("answering visitors", " ".join(self.recover(reading, planned)["problems"]))
+        # A route to the site Worker that was there before the plan is no step of it. The
+        # plan refuses such a zone; were one planned all the same, check would approve it
+        # only with both rule steps there.
+        earlier = zone_reading()
+        earlier["routes"][1]["script"] = ROUTE_BODY["script"]
+        with self.assertRaisesRegex(
+            ValueError,
+            "A route already sends requests for this hostname to the site Worker: "
+            "maimai.party/api/support/",
+        ):
+            self.plan(earlier)
+        with patch.object(cutover, "check_before"):
+            started = self.planned(earlier)
+            for steps in ((), ("redirect-rules",), ("missing-address-header",)):
+                with self.subTest(earlier=steps):
+                    self.refused(
+                        "A route on the zone sends this hostname to the site Worker without ",
+                        after(steps, earlier),
+                        steps,
+                        started,
+                    )
+                    self.assertIn(
+                        "answering visitors without those rules",
+                        self.recover(after(steps, earlier), started)["problems"][-1],
+                    )
+            for steps in (cutover.STEPS[:2], cutover.STEPS):
+                self.assertEqual(
+                    self.check(after(steps, earlier), steps, started)["applied"], list(steps)
+                )
         # The refusal comes from the steps named, before anything is read: it is the same on
         # a zone that holds all three steps and with a reading too old to be used.
         self.refused("The route is named as applied without ", after(cutover.STEPS), ("route",))

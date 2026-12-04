@@ -161,6 +161,8 @@ Routes already on the zone are judged by the tool. One that cannot match the hos
 concern. One that can must be what was tested beside the new route: a plain path on the
 hostname, more specific than `/*`, to a named Worker. A scheme, a wildcard in the hostname,
 a path that is empty or begins with a wildcard, or a route with no Worker stops the plan.
+So does a route that already sends any part of the hostname to the site Worker itself:
+the plan starts from a zone on which that Worker answers nobody.
 
 ## Commands
 
@@ -218,6 +220,8 @@ routes are, not the version numbers and timestamps Cloudflare keeps beside them:
   named is refused, and so is one that is named but not there, or there in part.
 - The route is named only together with both rule steps. `--applied` with the route and
   without a rule step is refused whatever the zone holds; `recover` describes such a zone.
+  The same holds for any other route found sending the hostname to the site Worker
+  while a rule step is missing.
 - The zone's other rulesets (every one that is not Cloudflare's own) have the versions
   they had, none was added or removed, and the page rules are as they were. These are
   recorded, not judged: the plan lists them under `before.elsewhere` for a person to

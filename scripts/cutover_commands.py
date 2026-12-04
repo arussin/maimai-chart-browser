@@ -400,7 +400,7 @@ def check_route(route: dict[str, Any], host: str) -> None:
     )
 
 
-def check_before(host: str, reading: dict[str, Any]) -> None:
+def check_before(host: str, worker: str, reading: dict[str, Any]) -> None:
     """Refuse a zone the new rules and route would not behave on as they were tested."""
     name = reading["zone"]["name"]
     require(host == name or host.endswith("." + name), "The hostname is not in the reading's zone")
@@ -416,6 +416,14 @@ def check_before(host: str, reading: dict[str, Any]) -> None:
             )
     for route in reading["route"]:
         check_route(route, host)
+        # The plan's starting state is one in which the site Worker answers nobody on
+        # this hostname. A more specific route to it would already be answering, and
+        # without the rules.
+        require(
+            not (route["script"] == worker and site_worker.route_reaches(route["pattern"], host)),
+            "A route already sends requests for this hostname to the site Worker: "
+            + route["pattern"],
+        )
 
 
 def plan(host: str, worker: str, reading_path: Path, review_path: Path | None) -> dict[str, Any]:
@@ -424,7 +432,7 @@ def plan(host: str, worker: str, reading_path: Path, review_path: Path | None) -
         "Invalid Worker name",
     )
     reading = checked_reading(reading_path, fresh=False)
-    check_before(host, reading)
+    check_before(host, worker, reading)
     earlier = earlier_rules(review_path, reading, host)
     zone = reading["zone"]["id"]
     wanted = wanted_rules(host)
@@ -618,6 +626,17 @@ def check(args: argparse.Namespace) -> dict[str, Any]:
             "The " + step + " step is " + found["state"] + " on the zone, not " + expected,
         )
     require(not state["elsewhere"], "; ".join(state["elsewhere"]))
+    # A route that is not a step of the plan can send this hostname to the site Worker
+    # too, and the steps named do not speak for it. The plan refuses a zone that starts
+    # that way; this holds the same line for whatever is read now.
+    if state["steps"]["route"]["reaches_worker"]:
+        lacking = rules_the_route_lacks({*applied, "route"})
+        require(
+            not lacking,
+            "A route on the zone sends this hostname to the site Worker without "
+            + " and ".join(lacking)
+            + ": use recover",
+        )
     return {
         "schema": CHECK_SCHEMA,
         **record,
