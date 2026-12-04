@@ -3373,8 +3373,12 @@ class WorkerOnlyPreparation(unittest.TestCase):
 
         self.enterContext(patch.object(tool, "raw_file", new=bounded_fixture_file))
         self.enterContext(patch.object(data, "raw_file", new=bounded_fixture_file))
-        self.root = getattr(self, "_fixture_root", None) or Path(
-            self.enterContext(tempfile.TemporaryDirectory())
+        # Resolved, because the tools resolve what they are given: where the temporary
+        # folder has a short (8.3) name, records would otherwise hold another spelling
+        # of the same folder than a subprocess started on it computes.
+        self.root = (
+            getattr(self, "_fixture_root", None)
+            or Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         )
         restored = getattr(self, "_prepared_fixture", False)
         self.base = self.root / "base" if restored else production_fixture(self.root)

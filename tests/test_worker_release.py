@@ -49,7 +49,7 @@ class WorkerFlows(unittest.TestCase):
         cls.enterClassContext(patch.object(driver, "loaded_library", return_value=bound))
         directory = tempfile.TemporaryDirectory()
         cls.addClassCleanup(directory.cleanup)
-        cls._fixture_root = Path(directory.name)
+        cls._fixture_root = Path(directory.name).resolve()
         cls._template = None
         fixture = cls()
         try:
