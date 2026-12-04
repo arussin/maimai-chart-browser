@@ -6,7 +6,8 @@ is saved to a file this tool reads.
 
   plan     from a saved reading of the zone: the requests for each step, in order
   check    a fresh reading against the plan: before anything is applied, or after some steps;
-           for the steps that are applied it also writes the requests that undo them
+           for the steps that are applied it also writes the requests that undo them. The
+           route is accepted as applied only with both rule steps
   recover  a fresh reading of a zone that is not as planned (a step carried out in part, or
            something else changed): what of the plan is there, how to undo it, what is wrong
 
@@ -577,11 +578,29 @@ def opened(args: argparse.Namespace) -> Any:
     return record, zone_state(value, reading)
 
 
+def rules_the_route_lacks(present: Any) -> list[str]:
+    """The rule steps that are not among ``present`` although the route is. The rules go in
+    before the route and come out after it, so the Worker never answers visitors without
+    them: a zone with the route and without a rule step is in no state the cutover or its
+    rollback passes through."""
+    if "route" not in present:
+        return []
+    return [step for step in PHASES if step not in present]
+
+
 def check(args: argparse.Namespace) -> dict[str, Any]:
     """The zone is exactly the plan's starting state plus the steps named, or this refuses."""
     applied = list(args.applied)
     require(
         len(set(applied)) == len(applied) and set(applied) <= set(STEPS), "Unknown or repeated step"
+    )
+    lacking = rules_the_route_lacks(applied)
+    require(
+        not lacking,
+        "The route is named as applied without "
+        + " and ".join(lacking)
+        + ". The rules go in before the route and come out after it, so check approves no"
+        " such state: use recover",
     )
     record, state = opened(args)
     for step in STEPS:
@@ -613,11 +632,24 @@ def recover(args: argparse.Namespace) -> dict[str, Any]:
     there in whole or in part, the requests that remove what is there, and what is wrong."""
     record, state = opened(args)
     problems = [problem for step in STEPS for problem in state["steps"][step]["problems"]]
+    # A route that is there at all sends visitors to the Worker; a rule step protects them
+    # only when the whole of it is there.
+    found = {step: state["steps"][step]["state"] for step in STEPS}
+    present = [step for step in PHASES if found[step] == "complete"]
+    if found["route"] != "absent":
+        present.append("route")
+    lacking = rules_the_route_lacks(present)
+    if lacking:
+        problems.append(
+            "The route is on the zone without the whole of "
+            + " and ".join(lacking)
+            + ": the Worker is answering visitors without those rules. Delete the route first"
+        )
     return {
         "schema": RECOVERY_SCHEMA,
         **record,
-        "steps": {step: state["steps"][step]["state"] for step in STEPS},
-        "undo": {step: found["undo"] for step, found in state["steps"].items() if found["undo"]},
+        "steps": found,
+        "undo": {step: held["undo"] for step, held in state["steps"].items() if held["undo"]},
         "problems": problems + state["elsewhere"],
     }
 

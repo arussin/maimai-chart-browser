@@ -26,7 +26,9 @@ Applied in this order:
 3. **`route`**: the route `<hostname>/*` to the site Worker. This is the cutover. More
    specific routes on the hostname keep going where they go today.
 
-The rules go in before the route, so the Worker never answers visitors without them.
+The rules go in before the route and come out after it, so the Worker never answers
+visitors without them. `check` holds to that order: it accepts the route as applied only
+together with both rule steps.
 
 What each step changes for visitors, and how each statement is known:
 
@@ -48,6 +50,50 @@ What each step changes for visitors, and how each statement is known:
 again through the unchanged DNS record. Measured on November 28, 2026 on a test hostname in
 front of a one-page Pages project: about a second, seen from one location. The rules may
 stay. Releases never touch the route ([Owner publication](OWNER_PUBLICATION.md)).
+
+Which request undoes what depends on what is at fault:
+
+- **The site Worker** (wrong or failing answers from the site itself): delete the route.
+  Pages answers again. The rules stay: they answer in front of Pages too, and were there
+  before the route.
+- **A rule** (a redirect that should not happen, or the 404 header where it does harm):
+  deleting the route does not undo it, because the rules answer in front of whatever serves
+  the site. Before the route is there, remove the rule with its step's `undo`. Once the
+  route is there, delete the route first and the rule after it. The header rule in
+  particular stays for as long as the route does: without it the Worker gives a missing
+  address its folder's cache lifetime again.
+
+After each removal, run `check` naming the steps that are still applied.
+
+## Watching the route take effect
+
+A change to a route or a deployed version does not reach every Cloudflare location at the
+same moment. Measured, each time from one location: the route on the test hostname about a
+second (November 28, 2026); a change of the deployed version on a test Worker in this zone
+once about ten seconds, during which old and new answers alternated, and once under a
+second (December 3 and 4, 2026). How long the production route takes everywhere is not
+known.
+
+So after the route is created, and again after it is deleted, read the hostname
+repeatedly for at least a minute and expect both hosts to answer in turn at first. Judge
+nothing, and start no comparison, until every reading for 30 seconds has come from the same
+host.
+
+Both hosts serve the same release, so the files do not say which host answered. These
+response headers on `GET /` do. Measured on Pages production and on Workers with static
+assets in this zone (November 29 and December 1, 2026):
+
+| Header | Pages | Worker with static assets |
+| --- | --- | --- |
+| `Content-Type` | `text/html; charset=utf-8` | `text/html` |
+| `ETag` | none | present |
+| `cf-cache-status` | `DYNAMIC` | `HIT` or `MISS` |
+
+Read them with a scripted `GET` that runs nothing, not in a browser: a page loaded in a
+browser counts as a visit, and loading `/support` in a browser starts a real checkout. For
+the support page and the other Workers on the hostname, a scripted `GET` is also the check:
+`/support` answers 200 with the Worker's headers above, and one address under each more
+specific route still answers as it did before the cutover.
 
 ## A reading of the zone
 
@@ -167,6 +213,8 @@ routes are, not the version numbers and timestamps Cloudflare keeps beside them:
   order, switched on, and the one route to the named Worker.
 - Nothing else was added to those two phases or to the routes. A step that is there but not
   named is refused, and so is one that is named but not there, or there in part.
+- The route is named only together with both rule steps. `--applied` with the route and
+  without a rule step is refused whatever the zone holds; `recover` describes such a zone.
 - The zone's other rulesets (every one that is not Cloudflare's own) have the versions
   they had, none was added or removed, and the page rules are as they were. These are
   recorded, not judged: the plan lists them under `before.elsewhere` for a person to
@@ -183,7 +231,9 @@ reading no more than 15 minutes old. The four redirect rules are four requests,
 and a step can stop part-way; something else may have changed. `recover` never approves
 anything. It says, for each step, whether it is absent, complete or there in part, gives
 the requests that remove whatever of the plan is there, and lists what is wrong. The
-route's rollback is given even when the rules have drifted.
+route's rollback is given even when the rules have drifted. A route that is there while a
+rule step is absent, there in part or changed is listed as a problem, with the instruction
+to delete the route first: the Worker is answering visitors without those rules.
 
 ## What this does not show
 
