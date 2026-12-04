@@ -238,7 +238,12 @@ def worker_review():
         bound = receipt.get("bound") if isinstance(receipt, dict) else None
         return (
             isinstance(bound, dict)
-            and receipt.get("schema") == "maimai-release-command-receipt-2"
+            and receipt.get("schema")
+            == (
+                "maimai-release-command-receipt-3"
+                if state.get("schema") == "maimai-release-driver-2"
+                else "maimai-release-command-receipt-2"
+            )
             and receipt.get("stage") == stage
             and receipt.get("outcome") == "completed"
             and type(receipt.get("exit_code")) is int
@@ -250,7 +255,12 @@ def worker_review():
 
     if (
         not isinstance(deployment, dict)
-        or deployment.get("schema") != "maimai-worker-deployment-1"
+        or deployment.get("schema")
+        != (
+            "maimai-worker-deployment-2"
+            if state.get("schema") == "maimai-release-driver-2"
+            else "maimai-worker-deployment-1"
+        )
         or deployment.get("worker") != seen["name"]
         or deployment.get("version_id") != version
     ):
@@ -266,7 +276,7 @@ def worker_review():
     ):
         raise SystemExit("The live release was made for another Worker or another account")
     if (
-        state.get("schema") != "maimai-release-driver-1"
+        state.get("schema") not in ("maimai-release-driver-1", "maimai-release-driver-2")
         or not isinstance(preparation, dict)
         or preparation.get("schema")
         not in (
@@ -325,7 +335,11 @@ def worker_review():
         raise SystemExit("The live release does not demonstrate capacity above the default")
 
     try:
-        site_worker.production_base(Path(live_release), preparation, state)
+        mode = site_worker.production_base(Path(live_release), preparation, state)
+        site_worker.require(
+            state["schema"] == "maimai-release-driver-" + ("2" if mode == "worker-only" else "1"),
+            "The live release mode and driver schema disagree",
+        )
         site_worker.require(
             seen["name"] == "maimai-party-site",
             "A staging or other Worker cannot supply production capacity evidence",

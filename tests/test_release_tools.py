@@ -23,6 +23,19 @@ from scripts import site_worker
 NS = 'xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"'
 
 
+def bounded_fixture_file(path, limit=tool.MAX_FILE):
+    """Read real fixture bytes with the same limit, without a 25 MiB tiny-file buffer."""
+    path = tool.checked(path)
+    tool.require(path.is_file(), "Expected a regular file: " + str(path))
+    blocks, size = [], 0
+    with path.open("rb") as stream:
+        while block := stream.read(min(64 * 1024, limit + 1 - size)):
+            blocks.append(block)
+            size += len(block)
+            tool.require(size <= limit, "Input exceeds its read limit: " + str(path))
+    return b"".join(blocks)
+
+
 def sitemap(rows):
     return (
         "<urlset "
@@ -2685,10 +2698,12 @@ class DriverGates(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing or unknown release inputs"):
             driver.validate_spec({**catalog, "allow_redirects_change": True})
 
-    def test_worker_only_driver_stops_before_any_preparation_or_write(self):
+    def test_incomplete_worker_only_driver_spec_stops_before_preparation_or_write(self):
         self.assertEqual(
             driver.validate_spec({**self.spec, "release_mode": "both-hosts"}), self.spec
         )
+        with self.assertRaisesRegex(ValueError, "Missing or unknown release inputs"):
+            driver.validate_spec({**self.spec, "environment": "production"})
         for mode in ("worker-only", "unknown", None, False):
             path = self.root / "unsupported-spec.json"
             path.write_bytes(tool.encoded({"release_mode": mode}))
@@ -2696,7 +2711,7 @@ class DriverGates(unittest.TestCase):
                 self.subTest(mode=mode),
                 patch.object(tool, "prepare", side_effect=AssertionError("no preparation")),
                 patch.object(tool, "save", side_effect=AssertionError("no writes")),
-                self.assertRaisesRegex(ValueError, "Worker-only stages are not built"),
+                self.assertRaises(ValueError),
             ):
                 driver.prepare(path)
             self.assertFalse(self.release.exists())
@@ -3190,8 +3205,17 @@ class WorkerOnlyPreparation(unittest.TestCase):
         self.replace(
             self.base / "driver.json",
             {
-                "schema": driver.SCHEMA,
-                "spec": {"worker": self.worker},
+                "schema": driver.WORKER_ONLY_SCHEMA
+                if changes.get("release_mode") == "worker-only"
+                else driver.SCHEMA,
+                "spec": {
+                    "worker": self.worker,
+                    **(
+                        {"release_mode": "worker-only", "environment": "production"}
+                        if changes.get("release_mode") == "worker-only"
+                        else {}
+                    ),
+                },
                 "preparation_sha256": prepared,
                 "inventory_sha256": digest,
             },
@@ -3199,12 +3223,16 @@ class WorkerOnlyPreparation(unittest.TestCase):
         self.replace(
             self.base / "worker-deployment.json",
             {
-                "schema": "maimai-worker-deployment-1",
+                "schema": "maimai-worker-deployment-2"
+                if changes.get("release_mode") == "worker-only"
+                else "maimai-worker-deployment-1",
                 "worker": self.worker["name"],
                 "version_id": self.worker["base_version"],
                 "preparation_sha256": prepared,
                 "receipt": {
-                    "schema": driver.RECEIPT_SCHEMA,
+                    "schema": driver.WORKER_ONLY_RECEIPT_SCHEMA
+                    if changes.get("release_mode") == "worker-only"
+                    else driver.RECEIPT_SCHEMA,
                     "stage": "worker-deploy",
                     "outcome": "completed",
                     "exit_code": 0,
@@ -3288,9 +3316,8 @@ class WorkerOnlyPreparation(unittest.TestCase):
         # All paths here are created by this temporary fixture. Keep every content
         # read/hash and materialized byte real; avoid repeating Windows redirect
         # probes for each of 20,003 files. Path refusal tests run the real checker.
-        self.enterContext(
-            patch.object(tool, "checked", side_effect=lambda path: Path(path).absolute())
-        )
+        self.enterContext(patch.object(tool, "checked", new=lambda path: Path(path).absolute()))
+        self.enterContext(patch.object(tool, "raw_file", new=bounded_fixture_file))
         # Real retained files cross the conservative free threshold, without a review.
         extra = self.base / "public" / "retained"
         extra.mkdir()
@@ -3347,7 +3374,9 @@ class WorkerOnlyPreparation(unittest.TestCase):
                 worker_receipt["transition_acceptance_sha256"], driver.digest(self.acceptance)
             )
             self.assertEqual(worker_receipt["web_analytics"], pages_receipt["web_analytics"])
-            self.assertIn("not built", worker_receipt["remaining_gates"][0])
+            self.assertEqual(
+                "Worker version upload and checks", worker_receipt["remaining_gates"][0]
+            )
 
     def test_preparation_requires_every_worker_gate_before_writing(self):
         from scripts import prepare_data_release as data

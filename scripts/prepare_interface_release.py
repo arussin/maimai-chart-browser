@@ -438,7 +438,6 @@ def worker_only_receipt(receipt, context):
             worker=context["worker"],
             transition_acceptance_sha256=context["transition_acceptance_sha256"],
             remaining_gates=[
-                "Worker-only driver stages are not built (pull request 2)",
                 "Worker version upload and checks",
                 "Adam's approval before production",
                 "Worker deployment and checks",

@@ -21,6 +21,11 @@ import hashlib
 import json
 import os
 import zipfile
+from pathlib import Path
+
+from scripts import prepare_interface_release as tool
+from scripts import release_driver as driver
+from scripts import worker_release
 
 ROOT = r"C:\DevCache\projects\maimai-chart-browser-registry"
 SKIP = {".wrangler", "cache", "node_modules"}
@@ -41,7 +46,14 @@ def main():
     )
     if os.path.exists(target):
         raise SystemExit("Refusing to overwrite " + target)
-    for required in ("public", "inventory.json.gz", "preparation.json", "deployment.json"):
+    facts = None
+    prepared = tool.read(Path(release) / "preparation.json")
+    if prepared.get("release_mode", "both-hosts") == "worker-only":
+        release_folder, state, _, _ = driver.load(Path(release))
+        worker_release.retained_chain(release_folder, state)
+        facts = worker_release.deployment(release_folder, state)
+    deployment = "worker-deployment.json" if facts else "deployment.json"
+    for required in ("public", "inventory.json.gz", "preparation.json", deployment):
         if not os.path.exists(os.path.join(release, required)):
             raise SystemExit("Not a complete release folder; missing " + required)
     if not os.path.isdir(os.path.join(release, "planner-input")):
@@ -94,6 +106,20 @@ def main():
                 "archive_bytes": os.path.getsize(target),
                 "archive_sha256": digest.hexdigest(),
                 "inventory_sha256": inventory.hexdigest(),
+                **(
+                    {
+                        "schema": "maimai-release-retention-2",
+                        "release_mode": "worker-only",
+                        "environment": "production",
+                        "release_facts": facts,
+                        "latest_action_sha256": worker_release.latest_action_sha(
+                            release_folder, state
+                        ),
+                        "worker_deployment_sha256": driver.digest(Path(release) / deployment),
+                    }
+                    if facts
+                    else {}
+                ),
             }
         )
     )

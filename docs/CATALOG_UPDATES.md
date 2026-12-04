@@ -7,33 +7,30 @@ product pipeline, not a separate backfill script. See
 Persistent title states, public mapping reconciliation and bounded song artwork
 are described in [sustainable coverage](SUSTAINABLE_COVERAGE.md).
 
-For subsequent runs, continue from the last verified publication:
+Direct `scripts/update_catalog.py publish` and `refresh` are retired. Both refuse
+before network access, subprocesses, locks, candidate verification or state writes.
+Prepare candidates with explicit retained inputs, then assemble and publish through
+`scripts/prepare_data_release.py` and `scripts/release_driver.py`, as described in
+[Owner publication](OWNER_PUBLICATION.md).
 
-```text
-python -m scripts.update_catalog refresh --store output/registry-updates
-```
+After a driver publication, use a store **without `latest.json`**, with explicit
+`--previous-browser`, `--previous-public`, `--package` and `--registry`. The public
+input is the current retained driver release's `public/`; browser, package and
+registry come from its retained catalog run (or the last catalog run for an
+interface-only release). The driver does not advance the legacy store pointer.
+Use a fresh store; preserve the old store and its publication/attempt records.
 
-This resolves the published run's browser, package and accepted registry, then
-prepares a new candidate. The first migration can use the versioned seed registry
-when the older published run predates saved registries. Preparation never publishes.
-`refresh` also verifies and reuses the published run's `public/` directory. For
-an initial migration from a retained release, pass `--previous-public PATH`
-alongside `--previous-browser PATH`. The public directory preserves immutable
-startup/index references and the permalink ledger; a browser preview alone is
-not evidence of the previously published URLs.
+The installed library still reads historical pointers. Both `_retain_public_inputs`
+and `verify_candidate` refuse an explicit preceding public identity that differs
+from an existing pointer. With no pointer they permit explicit previous public
+inputs, even when historical `runs/*/publication.json` records exist; without those
+explicit inputs, historical publications cause refusal. No tool infers staleness
+from an offline pointer or deletes it automatically.
 
-Preparation resolves a verified `latest.json` when that directory is omitted.
-If a prior publication exists but its pointer is missing, explicit retained public
-input is required. It never guesses the newest directory or silently regenerates
-missing history. First-site and synthetic API preparation may omit the input.
-Readiness binds its manifest and ledger, and publication rejects an unbound or
-changed live preceding manifest before any upload attempt. Existing publication
-and uncertain-upload state guards continue to apply.
-
-Owner `prepare` and `refresh` always enable the existing Web Analytics CSP
+Owner `prepare` always enables the existing Web Analytics CSP
 allowance. This is a fixed owner-workflow policy, not inferred from page text;
 it neither configures an account nor inserts a new analytics token.
-They also require the complete packaged export-artwork inventory. Supply
+It also requires the complete packaged export-artwork inventory. Supply
 `--export-artwork-source PATH` to select a reviewed input store, or omit it to
 use `--previous-public` (otherwise the verified `latest.json` public directory).
 An initial owner run must supply an explicit artwork store. A missing or corrupt
@@ -50,19 +47,16 @@ verification. Installed synthetic preparations remain opt-in through
 `--export-artwork-source` and `--preserve-web-analytics`; the generic release
 planner and interface-only release defaults are unchanged.
 
-**Historical-path limitation:** the planner retains verified catalog/startup/index
-references and permalink history, but not every unreferenced file in the previous
-public directory. `publish` uploads the candidate as-is; it does not merge the
-preceding deployment. Old chunks, shell resources and other unreferenced URLs can
-therefore disappear. Blanket preservation is deferred pending explicit path
-ownership and validation rules; this change does not claim full old-tab continuity.
-The 20,000-file default guard remains mandatory, including for real-data review
-plans. A nondeployable plan is not a ready candidate.
+The candidate planner retains verified catalog/startup/index references and the
+permalink ledger. The owner preparation tools additionally retain every previously
+published path and reject changed immutable bytes. Publish the assembled release,
+not the raw candidate. The library's 20,000-file default guard remains; reviewed
+production assembly retains the 100,000-file and 25 MiB-per-file limits.
 
 New official inventory admissions and primary corpus pin changes still follow
 [the accepted inventory workflow](REGISTRY_IMPLEMENTATION.md#owner-preparation).
 
-`python -m scripts.update_catalog` is the owner-run preparation and publication
+`python -m scripts.update_catalog` is the owner-run candidate preparation
 workflow. It has no schedule, public endpoint, GitHub deployment workflow or
 automatic trigger. Contributions continue through ordinary pull requests; only
 arussin's authenticated owner environment can publish the official site.
@@ -129,8 +123,8 @@ there is no automatic lock expiry or forced takeover.
 
 For subsequent updates, use the previously published run's `browser/` as
 `--previous-browser`, and its `package/` for a metadata-only refresh. This retains
-all accepted releases. `STORE/latest.json` identifies the most recently verified
-publication from this workflow; preparing a candidate does not change it.
+all accepted releases. A historical `STORE/latest.json` describes only the retired
+publisher; neither candidate preparation nor the driver advances it.
 
 ## Review and publish
 
@@ -139,30 +133,16 @@ the change report, affected rows and comparisons, mobile wrapping, old links and
 the new source's metadata coverage. Source code must pass the repository's
 required checks and be merged to `main` before publication.
 
-```text
-python -m scripts.update_catalog publish output/catalog-updates/runs/RUN_ID --gh PATH/gh.exe --git PATH/git.exe --node PATH/node.exe --wrangler PATH/wrangler/bin/wrangler.js
-```
+Use the driver procedure in [Owner publication](OWNER_PUBLICATION.md): prepare,
+check the uploaded version (and Pages preview in both-hosts), record Adam's approval,
+deploy, check the live host, then retain. Both-hosts publishes Pages first and then
+the Worker. Worker-only requires an observed Free zone and publishes only the Worker.
 
-Tool flags may be omitted when those tools are installed at their defaults.
-Use the existing trusted Wrangler installation and owner authentication described
-in [Owner publication](OWNER_PUBLICATION.md). Credentials stay outside source and
-site assets. Publication verifies the owner, clean checked main commit, unchanged
-implementation, candidate checksums, existing Direct Upload project and expected
-live base catalog. It uploads only `public/` from an isolated working directory.
-
-After upload it verifies the manifest at the immutable deployment URL and
-maimai.party, records `publication.json`, then atomically advances `latest.json`.
-A changed live base requires preparing against the newer accepted browser.
-An uncertain upload leaves `publish-attempt.json` and blocks automatic retries:
-inspect hosting history and the live manifest before resolving that attempt.
-Reinvoking a successfully recorded publication returns its existing receipt.
-`publish` uploads to the Pages project only. A candidate prepared under the site
-Worker's capacity review (`--capacity-review` with a `workers-capacity-review-1`)
-is refused before anything is called; it goes through
-`scripts/prepare_data_release.py` and the release driver described in
-[Owner publication](OWNER_PUBLICATION.md).
-Rollback remains the existing Cloudflare Pages operation; no historical backfill
-is needed. After a rollback, use the restored catalog's browser as the next base.
+An interrupted command retains its attempt receipt; inspect account history before
+repeating. Worker-only rollback uses an explicit recorded UUID through the recorder,
+a separate approval and numbered recovery records. It never deletes the route.
+After rollback, keep both releases: tabs from the abandoned version may need reloads.
+Preparation from separate content and retained-history bases is not implemented.
 
 ## mai-notes link rules
 

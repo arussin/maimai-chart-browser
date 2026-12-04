@@ -68,6 +68,26 @@ ABSENCE_SCHEMA = "maimai-worker-absence-1"
 BOOTSTRAP_SCHEMA = "maimai-site-worker-bootstrap-1"
 WORKER_FIELDS = ("name", "deployed", "deployed_at", "routes")
 OBSERVATION_FIELDS = ("sha256", "observed_at", "account_id", "worker")
+CONTEXT_FIELDS = (
+    "schema",
+    "environment",
+    "release_mode",
+    "zone_plan",
+    "host",
+    "zone_id",
+    "zone_name",
+    "capacity_profile",
+    "live_manifest_sha256",
+)
+
+
+def observation(check: dict[str, Any], digest: str) -> dict[str, Any]:
+    fields = OBSERVATION_FIELDS[1:]
+    if check.get("schema") == WORKER_ONLY_SCHEMA:
+        fields += CONTEXT_FIELDS
+    return {"sha256": digest, **{key: check.get(key) for key in fields}}
+
+
 # The same limit as for the Pages part of a hosting check.
 MAX_CHECK_AGE = timedelta(hours=1)
 # Before something is created or published, the account is read again, just before.
@@ -141,7 +161,7 @@ def worker_only_hosting(path: Path, worker: dict[str, Any], at: datetime) -> dic
         "Worker-only hosting mode, plan, zone, target or manifest binding differs",
     )
     checked_observation(
-        {"sha256": digest, **{key: check[key] for key in OBSERVATION_FIELDS if key != "sha256"}},
+        observation(check, digest),
         {**worker, "serves_production": True},
         check["host"],
         at,
@@ -200,6 +220,10 @@ def production_base(base: Path, preparation: dict, state: dict) -> str:
         else ("maimai-interface-release-2", "maimai-data-release-2")
     )
     require(preparation.get("schema") in schemas, "Base preparation schema and mode disagree")
+    require(
+        release_context(state.get("spec", {}))[0] == mode,
+        "Base driver and preparation modes disagree",
+    )
     return mode
 
 
@@ -215,7 +239,7 @@ def worker_base(base: Path, worker: dict[str, Any]) -> tuple[dict, dict]:
     preparation, prepared_sha = record("preparation.json")
     state, state_sha = record("driver.json")
     deployment, _ = record("worker-deployment.json")
-    production_base(base, preparation, state)
+    mode = production_base(base, preparation, state)
     require(isinstance(deployment, dict), "Base deployment must be an object")
     section = state.get("spec", {}).get("worker", {})
     receipt = deployment.get("receipt", {})
@@ -225,12 +249,15 @@ def worker_base(base: Path, worker: dict[str, Any]) -> tuple[dict, dict]:
     bound = receipt.get("bound", {})
     require(
         isinstance(bound, dict)
-        and state.get("schema") == "maimai-release-driver-1"
-        and deployment.get("schema") == "maimai-worker-deployment-1"
+        and state.get("schema")
+        == "maimai-release-driver-" + ("2" if mode == "worker-only" else "1")
+        and deployment.get("schema")
+        == "maimai-worker-deployment-" + ("2" if mode == "worker-only" else "1")
         and deployment.get("worker") == section.get("name") == worker["name"]
         and deployment.get("version_id") == worker["base_version"]
         and section.get("account_id") == receipt.get("account_id") == worker["account_id"]
-        and receipt.get("schema") == "maimai-release-command-receipt-2"
+        and receipt.get("schema")
+        == "maimai-release-command-receipt-" + ("3" if mode == "worker-only" else "2")
         and receipt.get("stage") == "worker-deploy"
         and receipt.get("outcome") == "completed"
         and type(receipt.get("exit_code")) is int
@@ -417,9 +444,34 @@ def checked_observation(
     read on its account no longer than ``max_age`` before ``at``, this Worker, one of the
     expected versions alone at 100%, and routed to the production hostname exactly when the
     section says it serves production."""
+    fields = OBSERVATION_FIELDS
+    if "zone_id" in worker:
+        require(
+            isinstance(observed, dict) and observed.get("schema") == WORKER_ONLY_SCHEMA,
+            "Worker-only requires the complete schema-3 observation",
+        )
+    if isinstance(observed, dict) and observed.get("schema") == WORKER_ONLY_SCHEMA:
+        fields += CONTEXT_FIELDS
+        require(
+            (
+                observed.get("environment"),
+                observed.get("host"),
+                worker["name"],
+                observed.get("zone_plan"),
+                observed.get("release_mode"),
+            )
+            in PRODUCTION_MODES
+            and observed.get("release_mode") == "worker-only"
+            and observed.get("host") == host == observed.get("zone_name")
+            and observed.get("zone_id") == worker.get("zone_id")
+            and valid_account(observed.get("zone_id"))
+            and observed.get("capacity_profile") == "workers-paid-100000"
+            and valid_digest(observed.get("live_manifest_sha256")),
+            "Worker-only observation mode, plan, host or zone differs",
+        )
     require(
         isinstance(observed, dict)
-        and set(observed) == set(OBSERVATION_FIELDS)
+        and set(observed) == set(fields)
         and isinstance(observed["sha256"], str)
         and re.fullmatch(r"[0-9a-f]{64}", observed["sha256"]) is not None,
         "The reading of the Worker takes exactly: " + ", ".join(OBSERVATION_FIELDS),
@@ -481,7 +533,22 @@ def checked_hosting(
 ) -> dict[str, Any]:
     """A hosting check file's reading of the Worker, checked; returned with the file's hash
     so that whatever is done on its strength can name it."""
-    check, digest = read_once(path)
+    check, digest = read_once(path, closed="zone_id" in worker)
+    if "zone_id" in worker:
+        require(
+            isinstance(check, dict)
+            and set(check) == WORKER_ONLY_FIELDS
+            and check.get("schema") == WORKER_ONLY_SCHEMA,
+            "Worker-only requires the complete schema-3 hosting check",
+        )
+        return checked_observation(
+            observation(check, digest),
+            worker,
+            host,
+            at,
+            versions or (worker["base_version"],),
+            max_age,
+        )
     require(
         isinstance(check, dict) and check.get("schema") == HOSTING_SCHEMA,
         "A release with a worker section needs a hosting check that reads the Worker: "

@@ -57,7 +57,7 @@ class GeneratedWorkerCapacity(unittest.TestCase):
                 for mode in ("both-hosts", "worker-only"):
                     live = Acceptance.worker_live(fixture, f"live-{schema}-{mode}")
                     if mode == "worker-only":
-                        # Keep today's driver/deployment schemas, and rebind their hashes.
+                        # Worker-only bases use the driver/recorder's second contract.
                         prepared = tool.read(live / "preparation.json")
                         prepared.update(
                             schema="maimai-data-release-2",
@@ -67,16 +67,20 @@ class GeneratedWorkerCapacity(unittest.TestCase):
                         (live / "preparation.json").write_bytes(tool.encoded(prepared))
                         prepared_sha = tool.sha((live / "preparation.json").read_bytes())
                         state = tool.read(live / "driver.json")
+                        state["schema"] = "maimai-release-driver-2"
+                        state["spec"].update(release_mode="worker-only", environment="production")
                         state["preparation_sha256"] = prepared_sha
                         (live / "driver.json").write_bytes(tool.encoded(state))
                         driver_sha = tool.sha((live / "driver.json").read_bytes())
                         for name in ("worker-version.json", "worker-deployment.json"):
                             value = tool.read(live / name)
+                            value["receipt"]["schema"] = "maimai-release-command-receipt-3"
                             value["preparation_sha256"] = prepared_sha
                             value["receipt"]["bound"].update(
                                 {"driver.json": driver_sha, "preparation_sha256": prepared_sha}
                             )
                             if name == "worker-deployment.json":
+                                value["schema"] = "maimai-worker-deployment-2"
                                 upload_sha = tool.sha((live / "worker-version.json").read_bytes())
                                 value["worker_version_sha256"] = upload_sha
                                 value["receipt"]["bound"]["worker-version.json"] = upload_sha
