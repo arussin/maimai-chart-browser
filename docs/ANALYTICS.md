@@ -5,7 +5,8 @@
 The [3 October production release](PRODUCTION_RELEASE_20261003.md) activated the dedicated first-party daily counter and verified read-only owner reports. It preserves the existing Cloudflare Web Analytics and opt-in GA configuration and consumers. See [usage collection and reports](../usage-worker/README.md) for the finite contract, coverage ledger, independent kills and report limits. The historical hosting setup guidance below is not the activation record for this release.
 
 The published site has opt-in GA4 for broad page views. The source also permits
-Cloudflare Pages' native cookie-free Web Analytics beacon for aggregate traffic.
+Cloudflare's cookie-free Web Analytics beacon for aggregate traffic, inserted by
+Pages or written into the pages at build time.
 These are separate systems: refusing Google Analytics does not enable it in a
 reduced-data mode, and does not control Cloudflare's separate measurement.
 
@@ -51,7 +52,8 @@ Only HTTPS on `maimai.party` and `www.maimai.party` activates the Google integra
 Local previews, other domains and HTTP are excluded before reading or writing
 Google analytics preferences. Global Privacy Control and Do Not Track disable
 Google collection, including when a device has previously opted in. Do not claim
-that these Google-specific controls disable a host-injected Cloudflare beacon.
+that these Google-specific controls disable the Cloudflare beacon, whether the host
+inserts it or the build writes it.
 
 The local preference `maimai.party.analytics.v1` expires after 180 days. Analytics
 cookies expire after 90 days without a rolling refresh. Refusing analytics does
@@ -86,8 +88,9 @@ No accounts, upload endpoint or personal-data server were added.
 
 ## Cloudflare Web Analytics: aggregate traffic
 
-Preserve the existing single injection source; do not enable a second source
-or migrate downstream consumers as part of this release. The new `/__usage`
+Keep exactly one source of the tag at a time, Pages' insertion or the build-time
+tag; do not enable a second source or migrate downstream consumers as part of a
+release. The `/__usage`
 collector is a separate source of finite daily action counts, not a replacement
 for RUM traffic/performance metrics or edge-request analytics. Its GPC/DNT and
 no-identifier guarantees apply to that collector, not every analytics service.
@@ -123,11 +126,11 @@ is never patched to force a match.
 
 The selected production browser CSP allows `https://static.cloudflareinsights.com` in
 `script-src`. This covers Cloudflare's unversioned and versioned beacon paths.
-Pages' native token-only snippet reports to
+The token-only tag, whether Pages inserts it or the build writes it, reports to
 `https://cloudflareinsights.com/cdn-cgi/rum`, allowed at that exact path in
 `connect-src`. Zone-level automatic injection instead uses same-origin
 `/cdn-cgi/rum`, already allowed by `'self'`. These injection methods must not be
-confused: the current Pages snippet needs the external collection permission.
+confused: the token-only tag needs the external collection permission.
 No wildcard, `unsafe-inline` script permission or `unsafe-eval` is added. Local builds do not
 embed a Cloudflare script; a CSP allowance alone collects nothing. The `/lab/`
 redirect in a public release remains script-restricted to `'self'` so that the
@@ -156,36 +159,54 @@ whether Pages inserts again when a tag is already in the HTML, what an earlier
 Pages deployment serves after rollback, or whether switching insertion off keeps
 the Web Analytics site and its history.
 
-1. Review the production source choice and region exclusions. Prepare a tagged
-   release for first publication on Pages before Worker cutover. Review the Pages
-   insertion and zone automatic-insertion settings with the owner; do not infer
-   their effect or preservation of the analytics site from a setting alone.
-2. After **any change to the Pages setting**, **the first tagged publication** and
-   **any rollback**, read the served HTML of the home page and one song page with
-   the hosting comparison. Require exactly one tag and
-   `pages_analytics_blocks == 0` (no comment-wrapped Pages block) before going on.
-   If two tags or none are served, stop and tell the owner. An extra block also
-   stops the comparison. The result, not an assumed toggle/deployment sequence,
-   determines whether the release can proceed.
-3. Inspect song/version deep links in all five languages for one approved beacon,
+1. Review the production source choice and region exclusions. The token is the one
+   the site already reports with: read it from the `data-cf-beacon` attribute the
+   production home page is served with today, or from the Pages project's own site
+   under **Cloudflare → Web Analytics**. It is not the token of any other site
+   listed there. It is a public value and still an owner input: never commit it.
+2. Prepare the first tagged release with `--web-analytics-token` and a
+   `--release-date` (the home page's bytes change), and publish it to a Pages
+   **preview** first, before Worker cutover. Read the preview's served home page
+   and one song page with the [hosting comparison](HOSTING_COMPARISON.md), checked
+   against the tagged release's own cases. The bodies must match the release,
+   which holds exactly one tag, and there must be no `pages-analytics-block`
+   difference. That reading, not an assumed order of settings and deployments,
+   says whether Pages still adds its own block beside the tag. If it does, the
+   owner switches the Pages setting off, confirms that zone-level automatic
+   insertion is off, and the reading is repeated before production. Keep the
+   Pages project: it is the fallback while both hosts are kept current.
+3. Repeat that reading after **any change to the Pages setting**, after the
+   **first tagged production publication** and after **any rollback**, against
+   the cases of the release that is then live:
+   - A **tagged** release must be served with matching bodies and no
+     `pages-analytics-block` difference: one tag. Two tags, or none, stop the
+     work; tell the owner.
+   - An **untagged** release (an earlier deployment restored by a rollback, or
+     the live site read between a setting change and the tagged publication) has
+     no tag of its own. With Pages' insertion on it is served with one Pages
+     block, reported as a `pages-analytics-block` difference, and collection goes
+     on as before. With the insertion off it is served with none and nothing is
+     collected until a tagged release is published. Tell the owner which of the
+     two was read; do not go on assuming either.
+4. Inspect song/version deep links in all five languages for one approved beacon,
    no CSP errors and successful collection requests. Confirm arrival in the intended
    dashboard; a tag or request alone is not acceptance. Check excluded pages and
    repeat collection verification on Workers and after rollback. Do not relax CSP
    or the referrer policy to mask a failed request, or enable Git deployment hooks
    or CI credentials.
-4. Before Google opt-in and after **No thanks**, verify no Google tag requests,
+5. Before Google opt-in and after **No thanks**, verify no Google tag requests,
    Google collection requests or `_ga` cookies, while the Cloudflare beacon can
    still load. Check opt-in and subsequent withdrawal too; refusal must not become
    Google's advanced/cookieless consent mode. Inspect storage to distinguish the
    local consent preference from cookies used for identifying analytics visitors.
-5. Search, change charts, use synthetic query/hash sentinels, and open a synthetic
+6. Search, change charts, use synthetic query/hash sentinels, and open a synthetic
    personal-results file. Capture the **real Cloudflare beacon's** request headers
    and bodies while preventing synthetic collection from reaching production.
    Check for player IDs, filenames, scores, searches and other private sentinels.
    Test page exit/visibility changes, not just initial loading. If private data is
    transmitted, leave Web Analytics disabled and redesign before activation.
    The stub tests below prove CSP/GA separation, not the vendor's payload safety.
-6. View **Cloudflare → Web Analytics**, filter to the actual `maimai.party`
+7. View **Cloudflare → Web Analytics**, filter to the actual `maimai.party`
    hostname and desired date range, and verify Visits and Page Views appear.
    Record the deployment ID, date, hostname coverage and any exclusions. Exclude
    preview hosts and account for owner/test visits when evaluating launch traffic.
@@ -194,8 +215,9 @@ To stop build-time collection, prepare and publish with `--without-web-analytics
 changing a host setting does not remove source HTML. Retired approved pages kept
 from the base retain their existing tags and are recorded separately. Verify the
 served HTML and collection requests for the intended scope. For an interface
-rollback, restore the prior release and apply the served-HTML gate above before
-proceeding; the Pages toggle's rollback behavior is unmeasured. Google consent and
+rollback, restore the prior release and read the served HTML as step 3 describes
+for the release restored, tagged or untagged, before going on; how the Pages
+setting behaves across a rollback is unmeasured. Google consent and
 accepted catalog data do not need to change.
 
 ### Reading the numbers

@@ -172,7 +172,9 @@ def verify_pages(
         if allowed:
             approved.append(name)
         actual = page_token(read(name))
-        if allowed and generated is not None and name not in generated:
+        # The home page is never a kept page: the release's choice is read from it, so
+        # it always carries exactly that choice.
+        if allowed and name != "index.html" and generated is not None and name not in generated:
             kept.append(name)
             if actual is None:
                 untagged += 1

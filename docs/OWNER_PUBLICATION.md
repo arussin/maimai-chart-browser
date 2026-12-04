@@ -61,12 +61,27 @@ effect of switching Pages insertion off, insertion when HTML already has a tag,
 what rollback to an earlier Pages deployment serves, or whether switching insertion
 off preserves the Web Analytics site and history.
 
-After any Pages setting change, the first tagged publication and any rollback,
-read the served home page and one song page with the hosting comparison. Require
-exactly one tag and `pages_analytics_blocks == 0`, with no comment-wrapped Pages
-block, before continuing. If two tags or none are served, stop and tell the owner.
-Do not assume a toggle or rollback sequence guarantees this result. Check CSP,
-successful reports and arriving dashboard collection, including after rollback.
+The token is the one the site already reports with: the `data-cf-beacon` value the
+production home page is served with today, which is also the Pages project's own
+site under Cloudflare's Web Analytics, and no other site listed there. Prepare the
+first tagged release with it and a release date, and publish it to a Pages
+preview first. Read the preview's served home page and one song page with the
+hosting comparison against the tagged release's own cases: matching bodies and
+no `pages-analytics-block` difference mean one tag. If Pages still adds its own
+block beside it, the owner switches the Pages setting off, confirms that
+zone-level automatic insertion is off, and the reading is repeated before
+production. Keep the Pages project.
+
+Repeat the reading after any Pages setting change, the first tagged production
+publication and any rollback, against the cases of the release then live. A
+tagged release must be served with one tag: two, or none, stop the work; tell the
+owner. An untagged release (an earlier deployment restored by a rollback, or the
+live site between a setting change and the tagged publication) is served with
+one Pages block while Pages' insertion is on, reported as a
+`pages-analytics-block` difference, and with none while it is off, when nothing
+is collected; say which was read. Do not assume a setting or rollback sequence
+guarantees either. Check CSP, successful reports and arriving dashboard
+collection, including after rollback.
 Preparation alone changes no hosting setting and authorizes no deployment.
 See [the full analytics procedure](ANALYTICS.md).
 
@@ -206,7 +221,8 @@ change to the account and is not this tool's.
   base has it, like every other path. If such a page starts the app, it
   starts the base's browser, not the staging build: behind Access that
   browser cannot read the data, and a production page keeps the Web
-  Analytics allowance. The tool then stops, after it has planned and before
+  Analytics allowance and any build-time tag it has. The tool then stops, after
+  it has planned and before
   it writes the site, unless `--allow-base-app-pages` says to keep them so.
   `preparation.json` counts kept pages under `pages` and names the first
   twenty that start the app. The release live on December 1, 2026 has none.

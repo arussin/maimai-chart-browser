@@ -87,10 +87,15 @@ test('production build contains one beacon while Google remains opt-in',async({p
 
 
 test('excluded documents have no beacon or RUM request',async({page,context})=>{
- const external=[];
+ // Every request leaving the site is aborted. The support page asks for its payment
+ // provider's script, which is not this test's subject: only the analytics hosts count.
+ const analytics=[];
  await context.route('**/*',async route=>{
   const url=new URL(route.request().url());
-  if(url.hostname!=='maimai.party'){external.push(url.href);return route.abort();}
+  if(url.hostname!=='maimai.party'){
+   if(/(^|\.)cloudflareinsights\.com$/.test(url.hostname))analytics.push(url.href);
+   return route.abort();
+  }
   // Inspect each excluded document itself, including the lab redirect's initial DOM.
   // Stub its navigation script so it cannot replace that DOM with the tagged home page.
   if(url.pathname==='/lab-redirect.js')return route.fulfill({contentType:'application/javascript',body:''});
@@ -104,6 +109,6 @@ test('excluded documents have no beacon or RUM request',async({page,context})=>{
   const response=await page.goto('https://maimai.party/'+name);
   expect(response.status(),name).toBe(200);
   await expect(page.locator('script[src*="beacon.min.js"],script[data-cf-beacon]')).toHaveCount(0);
-  expect(external,name).toEqual([]);
+  expect(analytics,name).toEqual([]);
  }
 });

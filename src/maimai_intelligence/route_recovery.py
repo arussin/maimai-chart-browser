@@ -485,6 +485,11 @@ class _StaticDocument(HTMLParser):
             self.output.append(escape(data))
 
     def finish(self, raw: bytes) -> bytes:
+        from .web_analytics import page_token
+
+        # The same boundary as the release check: no tag, or the one approved tag
+        # immediately before </body>. A wrapped, moved or differently closed one stops here.
+        page_token(raw)
         self.feed(raw.decode("utf-8"))
         self.close()
         expected_links = len(self.decisions) if self.record.kind == "song" else 1

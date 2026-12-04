@@ -372,6 +372,15 @@ def prepare(spec_path):
         and analytics["token_sha256"] == (tool.sha(token.encode()) if token else None),
         "Web Analytics choice differs from the release specification",
     )
+    # A kept page is one this release took from its base untouched. Here both inventories
+    # are at hand, so the record's list is held to exactly that.
+    tool.require(
+        all(
+            name in prior and rows.get(name) == prior[name]
+            for name in analytics["kept_approved_pages"]
+        ),
+        "A page the Web Analytics record calls kept is not the base release's page",
+    )
     summary = summarize(Path(spec["base_release"]), release, prior, rows)
     summary["web_analytics"] = analytics
     tool.save(release / "review-summary.json", summary)
