@@ -105,7 +105,21 @@ class WorkerOnlyHosting(unittest.TestCase):
                 {"uploader": {}},
                 {"evidence": {}},
             ):
-                with self.subTest(changes=changes), self.assertRaises(ValueError):
+                field = next(iter(changes))
+                message = (
+                    "fields or schema"
+                    if field in ("project", "uploader", "evidence")
+                    else "Only production"
+                    if field == "environment" or changes.get("release_mode", "") is None
+                    else "timezone"
+                    if field == "observed_at" and changes[field] == "2026-12-01T11:55:00"
+                    else "maximum age"
+                    if field == "observed_at"
+                    else "another account"
+                    if field == "account_id"
+                    else "mode, plan, zone"
+                )
+                with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, message):
                     validate({**worker_only_check(), **changes})
             for changes in (
                 {"name": "maimai-party-site-staging"},
@@ -126,13 +140,40 @@ class WorkerOnlyHosting(unittest.TestCase):
             ):
                 check = worker_only_check()
                 check["worker"].update(changes)
-                with self.subTest(changes=changes), self.assertRaises(ValueError):
+                field = next(iter(changes))
+                message = (
+                    "another Worker"
+                    if field == "name"
+                    else "alone at 100%"
+                    if field == "deployed"
+                    else "timezone"
+                    if field == "deployed_at" and changes[field].endswith("00")
+                    else "deployed after"
+                    if field == "deployed_at"
+                    else "not exactly"
+                    if changes["routes"] and changes["routes"] != ["*.maimai.party/*"]
+                    else "has no.*route"
+                )
+                with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, message):
                     validate(check)
             for field in site_worker.WORKER_ONLY_FIELDS:
                 check = copy.deepcopy(worker_only_check())
                 del check[field]
-                with self.subTest(missing=field), self.assertRaises(ValueError):
+                with (
+                    self.subTest(missing=field),
+                    self.assertRaisesRegex(ValueError, "fields or schema"),
+                ):
                     validate(check)
+            staging = worker_only_check()
+            staging.update(host="staging.maimai.party", zone_name="staging.maimai.party")
+            staging["worker"].update(
+                name="maimai-party-site-staging", routes=["staging.maimai.party/*"]
+            )
+            path.write_text(json.dumps(staging), "utf-8")
+            with self.assertRaisesRegex(ValueError, "mode, plan, zone"):
+                site_worker.worker_only_hosting(
+                    path, {**worker, "name": "maimai-party-site-staging"}, NOON
+                )
             self.assertEqual(site_worker.release_context({}), ("both-hosts", "production"))
             self.assertEqual(len(site_worker.PRODUCTION_MODES), 2)
             path.write_text(

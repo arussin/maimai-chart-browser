@@ -138,14 +138,25 @@ def prepare(args):
     if worker_context is not None:
         from maimai_intelligence.publication_capacity import read_capacity_review
 
-        capacity = ready.get("release", {}).get("capacity", {})
+        release_section = ready.get("release")
+        require(isinstance(release_section, dict), "Candidate release must be an object")
+        capacity = release_section.get("capacity")
+        require(isinstance(capacity, dict), "Candidate capacity must be an object")
         require(
             capacity.get("profile") == "workers-paid-100000",
             "Worker-only catalog requires workers-paid-100000 capacity",
         )
-        reviewed = read_capacity_review(
-            run / "capacity" / "review.json", capacity.get("review_sha256")
-        )
+        review_path = checked(run / "capacity" / "review.json")
+        review = read(review_path)
+        evidence = review.get("evidence") if isinstance(review, dict) else None
+        require(isinstance(evidence, dict), "Capacity review evidence must be an object")
+        for reference in evidence.values():
+            require(
+                isinstance(reference, dict) and isinstance(reference.get("path"), str),
+                "Invalid capacity evidence reference",
+            )
+            checked(review_path.parent / reference["path"])
+        reviewed = read_capacity_review(review_path, capacity.get("review_sha256"))
         require(
             reviewed.receipt() == capacity
             and capacity.get("account_id") == worker_context["worker"]["account_id"]
@@ -419,6 +430,10 @@ def prepare(args):
             "inventory_sha256",
         )
     }
+    if worker_context is not None:
+        shown.update(
+            release_mode=receipt["release_mode"], remaining_gates=receipt["remaining_gates"]
+        )
     print(json.dumps({**shown, "warnings": receipt["limits"]["headroom"]["warnings"]}, indent=1))
 
 

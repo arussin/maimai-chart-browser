@@ -46,6 +46,8 @@ from pathlib import Path
 
 MAX_FILE = 25 * 1024**2
 PAID_FILES = 100_000
+DEFAULT_FILES = 20_000
+WORKER_CONFIGURATION_FILES = 2
 HOSTING_SCHEMAS = ("maimai-hosting-check-1", "maimai-hosting-check-2")
 # Past these shares of a limit, a release says so. A release over a limit is refused.
 FILES_WARNING, FILE_BYTES_WARNING = 0.8, 0.9
@@ -364,7 +366,7 @@ def hosting_check(path, base_deployment):
     # The second form also reads the site Worker; the driver checks that part.
     require(check.get("schema") in HOSTING_SCHEMAS, "Unexpected hosting check")
     require(site_worker.release_context(check)[0] == "both-hosts", "Unexpected hosting mode")
-    observed = site_worker.moment(check["observed_at"])
+    observed = site_worker.moment(check.get("observed_at"))
     require(
         0 <= (now() - observed).total_seconds() <= 3600,
         "Refresh the hosting check; maximum age is one hour",
@@ -461,6 +463,10 @@ def preparation_arguments(parser):
 
 def parse_preparation_arguments(parser):
     args = parser.parse_args()
+    if args.release_mode == "both-hosts" and (
+        args.worker is not None or args.transition_acceptance is not None
+    ):
+        parser.error("--worker and --transition-acceptance require --release-mode worker-only")
     if args.release_mode == "both-hosts" and args.base_deployment is None:
         parser.error("the following arguments are required: --base-deployment")
     return args
@@ -882,7 +888,7 @@ def prepare(args):
     hosting, worker_context = preparation_hosting(args, base)
     if worker_context is not None:
         require(
-            worker_context["files"] - 2 > 20_000,
+            worker_context["files"] - WORKER_CONFIGURATION_FILES > DEFAULT_FILES,
             "The base Worker release does not demonstrate capacity above the default",
         )
     prior, prior_inventory_sha, manifest, base_analytics = baseline(base)
@@ -1076,6 +1082,10 @@ def prepare(args):
             "inventory_sha256",
         )
     }
+    if worker_context is not None:
+        shown.update(
+            release_mode=receipt["release_mode"], remaining_gates=receipt["remaining_gates"]
+        )
     print(json.dumps({**shown, "warnings": receipt["limits"]["headroom"]["warnings"]}, indent=1))
 
 

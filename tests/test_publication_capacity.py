@@ -63,6 +63,11 @@ class GeneratedWorkerCapacity(unittest.TestCase):
                             schema="maimai-data-release-2",
                             release_mode=mode,
                             environment="production",
+                            worker={
+                                "name": "maimai-party-site",
+                                "account_id": "0" * 31 + "1",
+                                "zone_id": "2" * 32,
+                            },
                         )
                         (live / "preparation.json").write_bytes(tool.encoded(prepared))
                         prepared_sha = tool.sha((live / "preparation.json").read_bytes())
@@ -87,6 +92,9 @@ class GeneratedWorkerCapacity(unittest.TestCase):
                             (live / name).write_bytes(tool.encoded(value))
                     if schema == 2:
                         hosting = Acceptance.worker_hosting(fixture, f"hosting-{mode}.json")
+                        hosting.write_bytes(
+                            tool.encoded({**tool.read(hosting), "zone_id": "2" * 32})
+                        )
                     else:
                         hosting = root / f"hosting-3-{mode}.json"
                         hosting.write_bytes(
@@ -104,7 +112,7 @@ class GeneratedWorkerCapacity(unittest.TestCase):
                     )
                     # No public/ tree exists: evidence uses only the hash-bound inventory.
                     self.assertFalse((live / "public").exists())
-                    with self.assertRaises(ValueError):
+                    with self.assertRaisesRegex(ValueError, "stale"):
                         read_capacity_review(
                             written["review"],
                             written["sha256"],

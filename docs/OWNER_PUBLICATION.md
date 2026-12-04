@@ -136,8 +136,8 @@ is `scripts/run_release_command.py`, described with the release driver below. Ru
   stops when a new official song might match an existing one; that decision
   stays with a person. The capacity review has two forms. Without a flag it
   is the Pages project's, which rests on the zone's paid plan. With `--worker`
-  it is the site Worker's, which rests on Workers Paid and reads nothing about
-  the zone's plan or Pages: it needs the second form of the hosting check and
+  it is the site Worker's, which rests on Workers Paid. It accepts schema 2
+  independently of the zone plan, or production schema 3 on a Free zone. It needs
   a live release folder whose recorded Worker deploy is the version the check
   shows in place, of a release with more than 20,000 files. The folder's
   upload and deploy receipts must show that version, completed on that
@@ -761,9 +761,21 @@ inputs in a store without `latest.json`; see [Catalog updates](CATALOG_UPDATES.m
 Worker-only production now uses the driver/recorder procedure below. Staging
 acceptance remains separate work; this path accepts production only.
 
+Pass the returned review to `plan_release_composition` as capacity, together
+with an explicit aware `capacity_checked_at` from the caller's clock. Pass that
+same review to `assemble_release(capacity=...)`. The pure planner detaches and
+binds the complete authority; the assembly adapter rejects another review,
+rechecks freshness before writing and before its private completion receipt.
+The completion records the selected profile and evidence digests. Omit the
+review for the unchanged 20,000-file default. Optional numeric limits can only
+tighten the selected profile. A deliberately nondeployable review bundle remains
+the correct output while owner evidence is unavailable; never use test approvals
+to turn one into a release.
+
 ### Worker-only preparation contract
 
-Mode and environment are validated centrally in `scripts/site_worker.py`.
+Preparation and the driver validate mode and environment through
+`scripts/site_worker.py`.
 Historical records and omitted preparation options default to `both-hosts`
 and `production`; omission never selects Worker-only. New Worker-only records
 must carry both fields explicitly. Only these production combinations are permitted:
@@ -821,10 +833,13 @@ The analytics token inherits, rotates or is explicitly disabled in either mode
 using the existing options.
 
 The base must have `preparation.json`, `driver.json`, `inventory.json.gz` and
-`worker-deployment.json`. The Worker deployment schema remains
-`maimai-worker-deployment-1` and the driver schema remains
-`maimai-release-driver-1`. Its Worker, version, successful command receipt's
-account, preparation hash and driver hash must agree. Existing deployment
+`worker-deployment.json`. Both-hosts bases use `maimai-worker-deployment-1` and
+`maimai-release-driver-1`; Worker-only bases use version 2 of both schemas.
+Preparation and driver records must agree on mode and production environment.
+The successful command receipt's own observation must name this Worker and
+version deployed; its account, preparation hash and driver hash must agree.
+A Worker-only base's recorded Worker name, account and zone must match the target.
+Existing deployment
 records bind the decompressed inventory SHA-256 through their command receipt's
 `bound.inventory_sha256`; this must equal the preparation, driver and actual
 inventory hash, and its count must equal `preparation.files`. Preparation also
@@ -836,7 +851,8 @@ The transition acceptance is the closed `maimai-worker-only-transition-1` object
 - `approved_by` (exactly `Adam`), `approved_at` (aware, not future),
   `approval_source` (nonempty text identifying his actual approval);
 - `final_both_hosts_driver_sha256` (hash of `driver.json`),
-  `final_both_hosts_inventory_sha256` (hash of the compressed `inventory.json.gz`),
+  `final_both_hosts_inventory_sha256` (hash of the decompressed inventory JSON,
+  as in `preparation.json`),
   `final_both_hosts_worker_version`;
 - `rollback_uses_worker_versions` (exactly `true`),
   `effective_zone_plan` (exactly `Free Website`).
@@ -854,7 +870,8 @@ Worker-only preparation writes `maimai-interface-release-2` or
 add `release_mode`, `environment`, `worker`, and `transition_acceptance_sha256`,
 and replace `remaining_gates` with Worker version
 upload/checks, approval, Worker deployment/checks and Worker-only retention.
-No driver, command, deployment, approval or retention schema is added here.
+Preparation alone writes no driver, command, deployment, approval or retention
+records. The driver procedure below defines those Worker-only records.
 
 An interface preparation needs no separate capacity review: the verified base
 deployed on the Worker must contain more than 20,000 files after conservatively
@@ -868,7 +885,9 @@ It must use `workers-paid-100000`, and its 24-hour expiry still applies.
 `write_capacity_review.py --worker` accepts schema 2 or production schema 3,
 with either historical preparation mode and today's driver/deployment schemas.
 It checks `inventory.json.gz` itself, its recorded hashes and count; it trusts
-that bound inventory and does not rehash `public/`. Staging Workers and staging
+that bound inventory and does not rehash `public/`. For a Worker-only base,
+the hosting check must supply its matching, valid `zone_id`, including in
+schema 2. Staging Workers and staging
 receipts are refused. The resulting `workers-capacity-review-1`, `entitlement.json`,
 `upload.json` and `cost.json` contracts and bytes are unchanged for the same
 valid schema-2 inputs. The conservative subtraction, one-hour hosting freshness,
@@ -881,17 +900,6 @@ disallowed dotfiles and top-level Pages code/configuration; the existing
 top-level `.well-known` exception is unchanged. The library's unreviewed
 20,000-file default remains. Multi-base rollback recovery and
 case-set hash binding are outside this contract.
-
-Pass the returned review to `plan_release_composition` as capacity, together
-with an explicit aware `capacity_checked_at` from the caller's clock. Pass that
-same review to `assemble_release(capacity=...)`. The pure planner detaches and
-binds the complete authority; the assembly adapter rejects another review,
-rechecks freshness before writing and before its private completion receipt.
-The completion records the selected profile and evidence digests. Omit the
-review for the unchanged 20,000-file default. Optional numeric limits can only
-tighten the selected profile. A deliberately nondeployable review bundle remains
-the correct output while owner evidence is unavailable; never use test approvals
-to turn one into a release.
 
 ## Publish an update
 

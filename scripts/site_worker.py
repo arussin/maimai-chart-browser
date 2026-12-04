@@ -25,6 +25,7 @@ import hashlib
 import json
 import re
 import sys
+import zlib
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -135,6 +136,13 @@ def valid_version(value: object) -> bool:
 def worker_only_hosting(path: Path, worker: dict[str, Any], at: datetime) -> dict[str, Any]:
     """Validate a supplied production observation, without acquiring account evidence."""
     check, digest = read_once(path, closed=True)
+    return validate_worker_only_hosting(check, digest, worker, at)
+
+
+def validate_worker_only_hosting(
+    check: dict[str, Any], digest: str, worker: dict[str, Any], at: datetime
+) -> dict[str, Any]:
+    """Validate the already closed-parsed observation that the caller will retain."""
     require(
         isinstance(worker, dict)
         and set(worker) == {"name", "account_id", "zone_id", "base_version"}
@@ -174,11 +182,15 @@ def worker_only_hosting(path: Path, worker: dict[str, Any], at: datetime) -> dic
 def bound_inventory(base: Path, preparation: dict, state: dict, deployment: dict) -> dict:
     """Trust the recorded inventory, bound by all three records; do not rehash public/."""
     from maimai_intelligence.release_composition import inventory_from_records
+    from scripts.prepare_interface_release import checked
 
-    path = base / "inventory.json.gz"
+    path = checked(base / "inventory.json.gz")
     require(path.is_file(), "The live release folder has no inventory.json.gz")
-    with gzip.open(path, "rb") as stream:
-        raw = stream.read(16 * 1024**2 + 1)
+    try:
+        with gzip.open(path, "rb") as stream:
+            raw = stream.read(16 * 1024**2 + 1)
+    except (OSError, EOFError, zlib.error) as error:
+        raise ValueError("Invalid compressed release inventory") from error
     require(len(raw) <= 16 * 1024**2, "Recorded inventory is too large")
     rows = json.loads(raw)
     require(isinstance(rows, dict), "Recorded inventory must be an object")
@@ -240,6 +252,7 @@ def worker_base(base: Path, worker: dict[str, Any]) -> tuple[dict, dict]:
     state, state_sha = record("driver.json")
     deployment, _ = record("worker-deployment.json")
     mode = production_base(base, preparation, state)
+    worker_identity(preparation, worker)
     require(isinstance(deployment, dict), "Base deployment must be an object")
     section = state.get("spec", {}).get("worker", {})
     receipt = deployment.get("receipt", {})
@@ -262,6 +275,9 @@ def worker_base(base: Path, worker: dict[str, Any]) -> tuple[dict, dict]:
         and receipt.get("outcome") == "completed"
         and type(receipt.get("exit_code")) is int
         and receipt["exit_code"] == 0
+        and isinstance(receipt.get("observed"), dict)
+        and receipt["observed"].get("deployed")
+        == {"worker": worker["name"], "version": worker["base_version"]}
         and bound.get("driver.json") == state_sha
         and state.get("preparation_sha256")
         == deployment.get("preparation_sha256")
@@ -273,9 +289,24 @@ def worker_base(base: Path, worker: dict[str, Any]) -> tuple[dict, dict]:
     return preparation, rows
 
 
+def worker_identity(preparation: dict, worker: dict) -> None:
+    if release_context(preparation)[0] == "worker-only":
+        recorded = preparation.get("worker")
+        require(
+            isinstance(recorded, dict)
+            and valid_account(worker.get("zone_id"))
+            and all(
+                recorded.get(key) == worker.get(key) for key in ("name", "account_id", "zone_id")
+            ),
+            "The Worker-only base records another Worker, account or zone",
+        )
+
+
 def transition_acceptance(
     path: Path, base: Path, worker: dict[str, Any], preparation: dict, at: datetime
 ) -> str:
+    from scripts.prepare_interface_release import checked
+
     value, digest = read_once(path, closed=True)
     require(
         isinstance(value, dict)
@@ -298,8 +329,8 @@ def transition_acceptance(
     mode, _ = release_context(preparation)
     if mode == "both-hosts":
         require(
-            value["final_both_hosts_driver_sha256"] == sha256(base / "driver.json")
-            and value["final_both_hosts_inventory_sha256"] == sha256(base / "inventory.json.gz")
+            value["final_both_hosts_driver_sha256"] == sha256(checked(base / "driver.json"))
+            and value["final_both_hosts_inventory_sha256"] == preparation["inventory_sha256"]
             and value["final_both_hosts_worker_version"] == worker["base_version"],
             "Transition acceptance does not name the final both-hosts base",
         )

@@ -17,6 +17,14 @@ from scripts import site_worker, worker_release
 from tests import test_release_tools as fixtures
 
 
+def small_capacity_review(path, *, run_name):
+    """Execute the real script with only its free threshold reduced for small fixtures."""
+    source = Path(path).read_text().replace("DEFAULT_FILES = 20_000", "DEFAULT_FILES = 1")
+    namespace = {"__name__": run_name, "__file__": str(path)}
+    exec(compile(source, str(path), "exec"), namespace)  # noqa: S102 -- trusted local fixture
+    return namespace
+
+
 class WorkerFlows(unittest.TestCase):
     replace = fixtures.WorkerOnlyPreparation.replace
     bind_base = fixtures.WorkerOnlyPreparation.bind_base
@@ -50,15 +58,8 @@ class WorkerFlows(unittest.TestCase):
 
     def prepare(self, kind="interface"):
         args = vars(self.arguments())
-        # Capacity proof is covered with a real 20,003-file base in test_release_tools.
-        # These bounded flows exercise the real preparation with a smaller free threshold.
-        original_hosting = tool.preparation_hosting
-
-        def small_capacity(args, base):
-            hosting, context = original_hosting(args, base)
-            return hosting, {**context, "files": 20_003}
-
-        self.enterContext(patch.object(tool, "preparation_hosting", side_effect=small_capacity))
+        # Exact free-capacity boundaries use inventory-only fixtures elsewhere.
+        self.enterContext(patch.object(tool, "DEFAULT_FILES", 1))
         spec = {
             key: str(value) if isinstance(value, Path) else value
             for key, value in args.items()
@@ -474,16 +475,11 @@ class WorkerFlows(unittest.TestCase):
         from maimai_intelligence.publication_capacity import read_capacity_review
 
         self.enterContext(patch.object(tool, "raw_file", new=fixtures.bounded_fixture_file))
-        extra = self.base / "public/retained"
-        extra.mkdir()
-        for number in range(20_003 - len(tool.files(self.base / "public"))):
-            (extra / f"{number}.txt").write_bytes(b"retained")
-        self.bind_base()
-        self.write_acceptance()
         self.forward()
         hosting = self.fresh_hosting()
         review = self.root / "review"
-        self.capacity_review(hosting, self.release, review, "--worker")
+        with patch("runpy.run_path", side_effect=small_capacity_review):
+            self.capacity_review(hosting, self.release, review, "--worker")
         result = read_capacity_review(review / "review.json", driver.digest(review / "review.json"))
         self.assertEqual(result.receipt()["worker"], self.worker["name"])
         self.assertEqual(result.receipt()["profile"], "workers-paid-100000")
@@ -502,7 +498,10 @@ class WorkerFlows(unittest.TestCase):
                 value["worker_version_sha256"] = version_sha
                 value["receipt"]["bound"]["worker-version.json"] = version_sha
             self.replace(self.release / name, value)
-        with self.assertRaisesRegex(SystemExit, "mode and driver schema"):
+        with (
+            patch("runpy.run_path", side_effect=small_capacity_review),
+            self.assertRaisesRegex(SystemExit, "mode and driver schema"),
+        ):
             self.capacity_review(hosting, self.release, self.root / "wrong-mode-review", "--worker")
 
     def test_forward_repeat_preserves_first_receipt_and_requires_its_evidence(self):

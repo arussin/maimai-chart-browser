@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from datetime import UTC, datetime, timedelta
+from functools import cache
 from pathlib import Path
 from typing import ClassVar
 from unittest.mock import patch
@@ -34,6 +35,35 @@ def bounded_fixture_file(path, limit=tool.MAX_FILE):
             size += len(block)
             tool.require(size <= limit, "Input exceeds its read limit: " + str(path))
     return b"".join(blocks)
+
+
+@cache
+def fixture_inventory(files):
+    row = tool.fingerprint(b"fixture")
+    raw = tool.encoded({f"fixture/{number}.txt": row for number in range(files)})
+    return raw, tool.sha(raw), gzip.compress(raw, mtime=0)
+
+
+def rebind_base(base):
+    """Rebind surrounding records after a deliberate downstream fixture mutation."""
+    prepared = driver.digest(base / "preparation.json")
+    state = tool.read(base / "driver.json")
+    state["preparation_sha256"] = prepared
+    (base / "driver.json").write_bytes(tool.encoded(state))
+    for name in ("worker-version.json", "worker-deployment.json"):
+        path = base / name
+        if not path.exists():
+            continue
+        value = tool.read(path)
+        value["preparation_sha256"] = prepared
+        value["receipt"]["bound"].update(
+            {"preparation_sha256": prepared, "driver.json": driver.digest(base / "driver.json")}
+        )
+        version = base / "worker-version.json"
+        if name == "worker-deployment.json" and version.exists():
+            value["worker_version_sha256"] = driver.digest(version)
+            value["receipt"]["bound"]["worker-version.json"] = driver.digest(version)
+        path.write_bytes(tool.encoded(value))
 
 
 def sitemap(rows):
@@ -676,16 +706,12 @@ class Acceptance(unittest.TestCase):
         the records, and the fields of them, that the Worker's capacity review reads."""
         live = self.base / name
         # The capacity writer now verifies the recorded inventory, without public/ I/O.
-        rows = {
-            f"fixture/{number}.txt": tool.fingerprint(b"fixture") for number in range(int(files))
-        }
-        inventory_raw = tool.encoded(rows)
-        inventory_sha = tool.sha(inventory_raw)
+        inventory_raw, inventory_sha, compressed = fixture_inventory(int(files))
         tool.save(
             live / "preparation.json",
             {"schema": schema, "files": files, "inventory_sha256": inventory_sha},
         )
-        (live / "inventory.json.gz").write_bytes(gzip.compress(inventory_raw, mtime=0))
+        (live / "inventory.json.gz").write_bytes(compressed)
         prepared = driver.digest(live / "preparation.json")
         tool.save(
             live / "driver.json",
@@ -912,7 +938,7 @@ class Acceptance(unittest.TestCase):
             {key: value for key, value in tool.read(hosting).items() if key != "account_id"},
         )
         cases = (
-            (self.worker_hosting("first-form.json", schema=1), live, "reads the Worker"),
+            (self.worker_hosting("first-form.json", schema=1), live, "needs maimai-hosting-check"),
             (stale, live, "maximum age is one hour"),
             (ahead, live, "maximum age is one hour"),
             (unnamed, live, "Unexpected hosting check"),
@@ -1106,53 +1132,230 @@ class Acceptance(unittest.TestCase):
         snapshots = {path: path.read_bytes() for path in live.iterdir()}
         original_hosting = hosting.read_bytes()
 
-        def attempt():
-            with self.assertRaises(SystemExit):
+        def attempt(message):
+            with self.assertRaisesRegex(SystemExit, message):
                 self.capacity_review(hosting, live, output, "--worker")
             self.assertFalse(output.exists())
 
+        def restore():
+            for path, raw in snapshots.items():
+                path.write_bytes(raw)
+            hosting.write_bytes(original_hosting)
+
         inventory = live / "inventory.json.gz"
-        for raw in (None, b"not gzip", gzip.compress(tool.encoded({}), mtime=0)):
+        # The last malformed stream has a valid gzip header and an invalid deflate block.
+        for raw, message in (
+            (None, "has no inventory"),
+            (b"not gzip", "Invalid compressed release inventory"),
+            (
+                bytes.fromhex("1f8b0800000000000003") + b"\x07" + b"\0" * 8,
+                "Invalid compressed release inventory",
+            ),
+            (gzip.compress(tool.encoded({}), mtime=0), "hash and count"),
+        ):
             if raw is None:
                 inventory.unlink()
             else:
                 inventory.write_bytes(raw)
-            attempt()
-            inventory.write_bytes(snapshots[inventory])
-        prepared, state, deployed = (
-            tool.read(live / name)
-            for name in ("preparation.json", "driver.json", "worker-deployment.json")
-        )
-        with self.assertRaisesRegex(ValueError, "hash and count"):
-            site_worker.bound_inventory(live, {**prepared, "files": 20_004}, state, deployed)
-        for value in (
-            {**tool.read(hosting), "environment": "staging-rehearsal"},
-            {**tool.read(hosting), "observed_at": tool.now().replace(tzinfo=None).isoformat()},
-            {**worker_only_check(tool.now(), self.WORKER_VERSION), "host": "staging.maimai.party"},
+            attempt(message)
+            restore()
+        for value, message in (
+            ({**tool.read(hosting), "environment": "staging-rehearsal"}, "Only production"),
+            ({**tool.read(hosting), "release_mode": "worker-only"}, "Schema-2 hosting requires"),
+            (
+                {**tool.read(hosting), "observed_at": tool.now().replace(tzinfo=None).isoformat()},
+                "maximum age",
+            ),
+            (
+                {
+                    **worker_only_check(tool.now(), self.WORKER_VERSION),
+                    "host": "staging.maimai.party",
+                },
+                "mode, plan, zone",
+            ),
         ):
             hosting.write_bytes(tool.encoded(value))
-            attempt()
-        hosting.write_bytes(original_hosting)
-        # A staging marker alone refuses even otherwise production-shaped records.
+            attempt(message)
+        restore()
         marker = live / "planner-input" / tool.STAGING_BROWSER_RECEIPT
         marker.parent.mkdir()
         marker.write_bytes(b"{}")
-        attempt()
+        attempt("staging site cannot")
         marker.unlink()
-        for name in ("preparation.json", "driver.json"):
-            path = live / name
-            value = tool.read(path)
-            if name == "preparation.json":
-                value["schema"] = "maimai-staging-site-1"
-            else:
-                value["spec"]["environment"] = "staging-rehearsal"
-            path.write_bytes(tool.encoded(value))
-            attempt()
-            path.write_bytes(snapshots[path])
+        for name, change, message in (
+            (
+                "preparation.json",
+                lambda v: v.update(schema="maimai-staging-site-1"),
+                "records do not agree",
+            ),
+            ("preparation.json", lambda v: v.update(files=20_004), "inventory hash and count"),
+            (
+                "driver.json",
+                lambda v: v["spec"].update(environment="staging-rehearsal"),
+                "Only production",
+            ),
+            (
+                "driver.json",
+                lambda v: v["spec"].update(release_mode="worker-only"),
+                "modes disagree",
+            ),
+        ):
+            value = tool.read(live / name)
+            change(value)
+            (live / name).write_bytes(tool.encoded(value))
+            rebind_base(live)
+            attempt(message)
+            restore()
+        # A self-consistent staging Worker reaches the production-name gate.
+        name = "maimai-party-site-staging"
+        value = tool.read(hosting)
+        value["worker"].update(name=name, routes=["staging.maimai.party/*"])
+        hosting.write_bytes(tool.encoded(value))
+        state = tool.read(live / "driver.json")
+        state["spec"]["worker"]["name"] = name
+        (live / "driver.json").write_bytes(tool.encoded(state))
+        deployed = tool.read(live / "worker-deployment.json")
+        deployed["worker"] = name
+        deployed["receipt"]["observed"]["deployed"]["worker"] = name
+        (live / "worker-deployment.json").write_bytes(tool.encoded(deployed))
+        rebind_base(live)
+        attempt("staging or other Worker cannot")
+        restore()
+
+    def test_worker_review_closed_observation_and_worker_identity(self):
+        from tests.test_site_worker import worker_only_check
+
+        live = self.worker_live("closed-live", 20_003)
+        hosting = self.base / "closed-hosting.json"
+        check = worker_only_check(tool.now(), self.WORKER_VERSION)
+        tool.save(hosting, check)
+        prepared = tool.read(live / "preparation.json")
+        prepared.update(
+            schema="maimai-data-release-2",
+            release_mode="worker-only",
+            environment="production",
+            worker={
+                "name": "maimai-party-site",
+                "account_id": check["account_id"],
+                "zone_id": check["zone_id"],
+            },
+        )
+        (live / "preparation.json").write_bytes(tool.encoded(prepared))
+        state = tool.read(live / "driver.json")
+        state["schema"] = driver.WORKER_ONLY_SCHEMA
+        state["spec"].update(release_mode="worker-only", environment="production")
+        (live / "driver.json").write_bytes(tool.encoded(state))
+        for name in ("worker-version.json", "worker-deployment.json"):
+            value = tool.read(live / name)
+            value["receipt"]["schema"] = driver.WORKER_ONLY_RECEIPT_SCHEMA
+            if name == "worker-deployment.json":
+                value["schema"] = "maimai-worker-deployment-2"
+            (live / name).write_bytes(tool.encoded(value))
+        rebind_base(live)
+        original_read = site_worker.read_once
+        with patch.object(site_worker, "read_once", wraps=original_read) as reader:
+            self.capacity_review(hosting, live, self.base / "closed-review", "--worker")
+        reader.assert_called_once_with(hosting, closed=True)
+        self.assertEqual(
+            tool.read(self.base / "closed-review/entitlement.json")["hosting_check"], check
+        )
+        for field, value in (("name", "other"), ("account_id", "e" * 32), ("zone_id", "f" * 32)):
+            changed = copy.deepcopy(prepared)
+            changed["worker"][field] = value
+            (live / "preparation.json").write_bytes(tool.encoded(changed))
+            rebind_base(live)
+            with (
+                self.subTest(field=field),
+                self.assertRaisesRegex(SystemExit, "another Worker, account or zone"),
+            ):
+                self.capacity_review(hosting, live, self.base / "wrong-identity", "--worker")
+        # Schema 2 has no separate Worker-only hosting validator: matching absent or
+        # malformed zones still cannot establish the base's production identity.
+        for zone in (None, "not-a-zone"):
+            changed = copy.deepcopy(prepared)
+            changed["worker"]["zone_id"] = zone
+            (live / "preparation.json").write_bytes(tool.encoded(changed))
+            rebind_base(live)
+            hosting.write_bytes(
+                tool.encoded(
+                    {
+                        **check,
+                        "schema": "maimai-hosting-check-2",
+                        "release_mode": "both-hosts",
+                        "zone_id": zone,
+                    }
+                )
+            )
+            with (
+                self.subTest(zone=zone),
+                self.assertRaisesRegex(SystemExit, "another Worker, account or zone"),
+            ):
+                self.capacity_review(hosting, live, self.base / "absent-zone", "--worker")
+        (live / "preparation.json").write_bytes(tool.encoded(prepared))
+        rebind_base(live)
+        hosting.write_text(
+            json.dumps(check).replace(
+                '"zone_plan": "Free Website"',
+                '"zone_plan": "Pro Website", "zone_plan": "Free Website"',
+            ),
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(SystemExit, "Duplicate contract key"):
+            self.capacity_review(hosting, live, self.base / "duplicate-check", "--worker")
+
+    def test_pages_capacity_script_starts_without_pythonpath(self):
+        live = self.base / "standalone-live"
+        check = self.base / "standalone-hosting.json"
+        tool.save(
+            check,
+            {
+                "schema": "maimai-hosting-check-2",
+                "observed_at": tool.now().isoformat(),
+                "account_id": "1" * 32,
+                "project": "maimai-party",
+                "zone_plan": "Pro Website",
+                "pages_wrangler_major_version": "4",
+                "production_deployment": "fictional",
+            },
+        )
+        tool.save(
+            live / "deployment.json",
+            {
+                "site": {
+                    "production_deployment": "fictional",
+                    "files": 20_001,
+                    "uploader": ["fictional"],
+                },
+                "released_at": tool.now().isoformat(),
+            },
+        )
+        environment = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+        result = subprocess.run(  # noqa: S603 -- local offline script and fixture
+            [
+                sys.executable,
+                "-B",
+                str(Path(tool.__file__).with_name("write_capacity_review.py")),
+                str(check),
+                str(live),
+                str(self.base / "standalone-review"),
+            ],
+            cwd=self.base,
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )  # noqa: S603 -- local offline script and fixture
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            tool.read(json.loads(result.stdout)["review"])["profile"], "pages-paid-100000"
+        )
 
     def test_naive_hosting_time_is_refused_cleanly_by_pages_preparation(self):
         path = self.base / "naive.json"
         tool.save(path, {"schema": "maimai-hosting-check-2", "observed_at": "2026-12-01T12:00:00"})
+        with self.assertRaisesRegex(ValueError, "timezone"):
+            tool.hosting_check(path, "fictional")
+        path.write_bytes(tool.encoded({"schema": "maimai-hosting-check-2"}))
         with self.assertRaisesRegex(ValueError, "timezone"):
             tool.hosting_check(path, "fictional")
 
@@ -3141,10 +3344,13 @@ class WorkerOnlyPreparation(unittest.TestCase):
     def setUp(self):
         from maimai_intelligence import public_release
         from scripts import prepare_data_release as data
-        from tests.test_staging_site import REPO, committed, production_release
+        from tests.test_owner_web_analytics import production_fixture
+        from tests.test_staging_site import REPO, committed
 
+        self.enterContext(patch.object(tool, "raw_file", new=bounded_fixture_file))
+        self.enterContext(patch.object(data, "raw_file", new=bounded_fixture_file))
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.base = production_release(self.root, web_analytics_token="0" * 32)
+        self.base = production_fixture(self.root)
         self.worker = {
             "name": "maimai-party-site",
             "account_id": "0" * 31 + "1",
@@ -3185,19 +3391,27 @@ class WorkerOnlyPreparation(unittest.TestCase):
     def replace(self, path, value):
         path.write_bytes(tool.encoded(value))
 
-    def bind_base(self, **changes):
+    def bind_base(self, *, refresh_inventory=False, **changes):
         from tests.test_staging_site import record_inventory
 
-        record_inventory(self.base)
-        rows = tool.inventory(self.base / "public")
-        digest = tool.sha(gzip.decompress((self.base / "inventory.json.gz").read_bytes()))
+        if refresh_inventory:
+            record_inventory(self.base)
+        raw = gzip.decompress((self.base / "inventory.json.gz").read_bytes())
+        rows = json.loads(raw)
+        digest = tool.sha(raw)
+        analytics = (
+            tool.analytics_record(self.base / "public", rows)
+            if refresh_inventory
+            else tool.read(self.base / "preparation.json")["web_analytics"]
+        )
         self.replace(
             self.base / "preparation.json",
             {
                 "schema": "maimai-interface-release-1",
                 "files": len(rows),
                 "inventory_sha256": digest,
-                "web_analytics": tool.analytics_record(self.base / "public", rows),
+                "web_analytics": analytics,
+                **({"worker": self.worker} if changes.get("release_mode") == "worker-only" else {}),
                 **changes,
             },
         )
@@ -3236,6 +3450,12 @@ class WorkerOnlyPreparation(unittest.TestCase):
                     "stage": "worker-deploy",
                     "outcome": "completed",
                     "exit_code": 0,
+                    "observed": {
+                        "deployed": {
+                            "worker": self.worker["name"],
+                            "version": self.worker["base_version"],
+                        }
+                    },
                     "account_id": self.worker["account_id"],
                     "bound": {
                         "driver.json": driver.digest(self.base / "driver.json"),
@@ -3259,7 +3479,9 @@ class WorkerOnlyPreparation(unittest.TestCase):
                 "approved_at": (tool.now() - timedelta(days=1)).isoformat(),
                 "approval_source": "Fictional approval for offline tests only",
                 "final_both_hosts_driver_sha256": driver.digest(self.base / "driver.json"),
-                "final_both_hosts_inventory_sha256": driver.digest(self.base / "inventory.json.gz"),
+                "final_both_hosts_inventory_sha256": tool.read(self.base / "preparation.json")[
+                    "inventory_sha256"
+                ],
                 "final_both_hosts_worker_version": self.worker["base_version"],
                 "rollback_uses_worker_versions": True,
                 "effective_zone_plan": "Free Website",
@@ -3313,17 +3535,15 @@ class WorkerOnlyPreparation(unittest.TestCase):
     def test_interface_and_catalog_prepare_the_same_public_bytes_in_both_modes(self):
         from scripts import prepare_data_release as data
 
-        # All paths here are created by this temporary fixture. Keep every content
-        # read/hash and materialized byte real; avoid repeating Windows redirect
-        # probes for each of 20,003 files. Path refusal tests run the real checker.
-        self.enterContext(patch.object(tool, "checked", new=lambda path: Path(path).absolute()))
-        self.enterContext(patch.object(tool, "raw_file", new=bounded_fixture_file))
-        # Real retained files cross the conservative free threshold, without a review.
+        self.assertEqual(tool.DEFAULT_FILES, 20_000)
+        self.assertEqual(tool.WORKER_CONFIGURATION_FILES, 2)
+        self.enterContext(patch.object(tool, "DEFAULT_FILES", 10))
+        self.enterContext(patch.object(tool, "WORKER_CONFIGURATION_FILES", 1))
         extra = self.base / "public" / "retained"
         extra.mkdir()
-        for number in range(20_003 - len(tool.files(self.base / "public"))):
+        for number in range(12):
             (extra / f"{number}.txt").write_bytes(b"retained")
-        self.bind_base()
+        self.bind_base(refresh_inventory=True)
         self.write_acceptance()
         run = self.pipeline()
         for kind, module, more in (
@@ -3331,7 +3551,11 @@ class WorkerOnlyPreparation(unittest.TestCase):
             ("catalog", data, {"run": run, "export_artwork_source": self.base / "public"}),
         ):
             worker_args = self.arguments(kind + "-worker", **more)
-            module.prepare(worker_args)
+            with patch.object(sys, "stdout", io.StringIO()) as printed:
+                module.prepare(worker_args)
+            summary = json.loads(printed.getvalue())
+            self.assertEqual(summary["release_mode"], "worker-only")
+            self.assertIn("Adam's approval before production", summary["remaining_gates"])
             worker_receipt = tool.read(worker_args.release / "preparation.json")
             pages_check = {
                 "schema": "maimai-hosting-check-2",
@@ -3382,20 +3606,23 @@ class WorkerOnlyPreparation(unittest.TestCase):
         from scripts import prepare_data_release as data
 
         for module in (tool, data):
-            for changes in (
-                {"observed_manifest": None},
-                {"transition_acceptance": None},
-                {"base_deployment": "fictional"},
-                {"preview_branch": "preview"},
-                {"worker": None},
-                {"environment": "staging-rehearsal"},
-                {"release_mode": "both-hosts", "base_deployment": None},
-                {"release_mode": None},
+            for changes, message in (
+                ({"observed_manifest": None}, "requires observed_manifest"),
+                ({"transition_acceptance": None}, "requires transition_acceptance"),
+                ({"base_deployment": "fictional"}, "rejects Pages inputs"),
+                ({"preview_branch": "preview"}, "rejects Pages inputs"),
+                ({"worker": None}, "input takes name"),
+                ({"environment": "staging-rehearsal"}, "Only production"),
+                (
+                    {"release_mode": "both-hosts", "base_deployment": None},
+                    "both-hosts requires base_deployment",
+                ),
+                ({"release_mode": None}, "Only production"),
             ):
                 args = self.arguments(run=self.root, **changes)
                 with (
                     self.subTest(module=module.__name__, changes=changes),
-                    self.assertRaises(ValueError),
+                    self.assertRaisesRegex(ValueError, message),
                 ):
                     module.prepare(args)
                 self.assertFalse(args.release.exists())
@@ -3412,7 +3639,12 @@ class WorkerOnlyPreparation(unittest.TestCase):
                 for module in (tool, data):
                     with (
                         self.subTest(missing=file, module=module.__name__),
-                        self.assertRaises(ValueError),
+                        self.assertRaisesRegex(
+                            ValueError,
+                            "has no inventory"
+                            if file == "inventory.json.gz"
+                            else "Expected a regular file",
+                        ),
                     ):
                         module.prepare(self.arguments(run=self.root))
                     self.assertFalse((self.root / "candidate").exists())
@@ -3420,40 +3652,75 @@ class WorkerOnlyPreparation(unittest.TestCase):
                 path.write_bytes(raw)
 
     def test_base_and_acceptance_bindings_and_chaining(self):
-        for file, change in (
-            ("preparation.json", lambda v: v.update(files=99999)),
-            ("preparation.json", lambda v: v.update(schema="maimai-staging-site-1")),
-            ("preparation.json", lambda v: v.update(environment="staging-rehearsal")),
-            ("driver.json", lambda v: v.update(inventory_sha256="e" * 64)),
-            ("worker-deployment.json", lambda v: v.update(schema="unknown")),
-            ("worker-deployment.json", lambda v: v.update(worker="maimai-party-site-staging")),
-            ("worker-deployment.json", lambda v: v.update(version_id="0" * 36)),
-            ("worker-deployment.json", lambda v: v["receipt"].update(account_id="a" * 32)),
+        for file, change, message in (
+            ("preparation.json", lambda v: v.update(files=99999), "hash and count"),
+            (
+                "preparation.json",
+                lambda v: v.update(schema="maimai-staging-site-1"),
+                "staging site cannot",
+            ),
+            (
+                "preparation.json",
+                lambda v: v.update(environment="staging-rehearsal"),
+                "Only production",
+            ),
+            ("driver.json", lambda v: v.update(inventory_sha256="e" * 64), "hash and count"),
+            (
+                "worker-deployment.json",
+                lambda v: v.update(schema="unknown"),
+                "deployment, account, version",
+            ),
+            (
+                "worker-deployment.json",
+                lambda v: v.update(worker="maimai-party-site-staging"),
+                "deployment, account, version",
+            ),
+            (
+                "worker-deployment.json",
+                lambda v: v.update(version_id="0" * 36),
+                "deployment, account, version",
+            ),
+            (
+                "worker-deployment.json",
+                lambda v: v["receipt"].update(account_id="a" * 32),
+                "deployment, account, version",
+            ),
             (
                 "worker-deployment.json",
                 lambda v: v["receipt"]["bound"].update(inventory_sha256="e" * 64),
+                "hash and count",
             ),
             (
                 "worker-deployment.json",
                 lambda v: v["receipt"]["bound"].update(preparation_sha256="e" * 64),
+                "deployment, account, version",
             ),
         ):
             path = self.base / file
-            raw = path.read_bytes()
+            snapshots = {p: p.read_bytes() for p in self.base.glob("*.json")}
             value = tool.read(path)
             change(value)
             self.replace(path, value)
+            if file != "worker-deployment.json":
+                rebind_base(self.base)
             try:
-                with self.subTest(file=file), self.assertRaises(ValueError):
+                with (
+                    self.subTest(file=file, message=message),
+                    self.assertRaisesRegex(ValueError, message),
+                ):
                     tool.preparation_hosting(self.arguments(), self.base)
             finally:
-                path.write_bytes(raw)
+                for saved, raw in snapshots.items():
+                    saved.write_bytes(raw)
         original = tool.read(self.acceptance)
         for field in site_worker.TRANSITION_FIELDS:
             value = dict(original)
             del value[field]
             self.replace(self.acceptance, value)
-            with self.subTest(missing=field), self.assertRaises(ValueError):
+            with (
+                self.subTest(missing=field),
+                self.assertRaisesRegex(ValueError, "Invalid Worker-only transition"),
+            ):
                 tool.preparation_hosting(self.arguments(), self.base)
         for changes in (
             {"extra": True},
@@ -3470,7 +3737,16 @@ class WorkerOnlyPreparation(unittest.TestCase):
             {"final_both_hosts_worker_version": "55555555-5555-4555-8555-555555555555"},
         ):
             self.replace(self.acceptance, {**original, **changes})
-            with self.subTest(changes=changes), self.assertRaises(ValueError):
+            message = (
+                "timezone"
+                if "approved_at" in changes and "+" not in changes["approved_at"]
+                else "future"
+                if "approved_at" in changes
+                else "does not name the final"
+                if next(iter(changes)).startswith("final_both_hosts_")
+                else "Invalid Worker-only transition"
+            )
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, message):
                 tool.preparation_hosting(self.arguments(), self.base)
         self.replace(self.acceptance, original)
         digest = driver.digest(self.acceptance)
@@ -3503,10 +3779,239 @@ class WorkerOnlyPreparation(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "another transition"):
             tool.preparation_hosting(self.arguments(), self.base)
 
+    def test_receipt_identity_staging_and_redirect_refusals(self):
+        import stat
+        from types import SimpleNamespace
+
+        deployed_path = self.base / "worker-deployment.json"
+        original = tool.read(deployed_path)
+        for observed in (
+            None,
+            {},
+            {"deployed": {"worker": self.worker["name"], "version": "wrong"}},
+            {"deployed": {"worker": "other", "version": self.worker["base_version"]}},
+        ):
+            changed = copy.deepcopy(original)
+            changed["receipt"]["observed"] = observed
+            self.replace(deployed_path, changed)
+            with (
+                self.subTest(observed=observed),
+                self.assertRaisesRegex(ValueError, "deployment, account, version"),
+            ):
+                site_worker.worker_base(self.base, self.worker)
+        self.replace(deployed_path, original)
+        marker = self.base / "planner-input" / tool.STAGING_BROWSER_RECEIPT
+        marker.parent.mkdir(exist_ok=True)
+        marker.write_bytes(b"{}")
+        with self.assertRaisesRegex(ValueError, "staging site cannot"):
+            tool.preparation_hosting(self.arguments(), self.base)
+        marker.unlink()
+        inventory = self.base / "inventory.json.gz"
+        original_lstat = Path.lstat
+        with (
+            patch.object(
+                Path,
+                "lstat",
+                autospec=True,
+                side_effect=lambda path: (
+                    SimpleNamespace(st_mode=stat.S_IFLNK)
+                    if path == inventory
+                    else original_lstat(path)
+                ),
+            ),
+            self.assertRaisesRegex(ValueError, "Filesystem redirects"),
+        ):
+            site_worker.worker_base(self.base, self.worker)
+        for field, value in (("name", "other"), ("account_id", "e" * 32), ("zone_id", "f" * 32)):
+            self.bind_base(
+                schema="maimai-interface-release-2",
+                release_mode="worker-only",
+                environment="production",
+                worker={**self.worker, field: value},
+            )
+            with (
+                self.subTest(field=field),
+                self.assertRaisesRegex(ValueError, "another Worker, account or zone"),
+            ):
+                site_worker.worker_base(self.base, self.worker)
+        self.bind_base()
+        state = tool.read(self.base / "driver.json")
+        state["spec"]["release_mode"] = "worker-only"
+        self.replace(self.base / "driver.json", state)
+        rebind_base(self.base)
+        with self.assertRaisesRegex(ValueError, "modes disagree"):
+            site_worker.worker_base(self.base, self.worker)
+
+    def test_cli_worker_file_summary_and_manifest_requirement(self):
+        from scripts import prepare_data_release as data
+
+        target = self.root / "target.json"
+        self.replace(target, self.worker)
+        for module in (tool, data):
+            for flag in ("--worker", "--transition-acceptance"):
+                with (
+                    patch.object(
+                        sys,
+                        "argv",
+                        [
+                            "prepare",
+                            "--source",
+                            str(Path.cwd()),
+                            "--export-artwork-source",
+                            str(self.base / "public"),
+                            "--base-release",
+                            str(self.base),
+                            "--release",
+                            str(self.root / "cli"),
+                            "--expected-commit",
+                            "a" * 40,
+                            "--hosting-check",
+                            str(self.hosting),
+                            "--base-deployment",
+                            "fictional",
+                            flag,
+                            str(target),
+                        ]
+                        + (
+                            ["--run", str(self.root)]
+                            if module is data
+                            else ["--base-commit", "b" * 40]
+                        ),
+                    ),
+                    patch.object(sys, "stderr", io.StringIO()) as errors,
+                    self.assertRaisesRegex(SystemExit, "2"),
+                ):
+                    module.main()
+                self.assertIn("require --release-mode worker-only", errors.getvalue())
+        args = self.arguments(worker=target)
+        with (
+            patch.object(tool, "DEFAULT_FILES", 1),
+            patch.object(sys, "stdout", io.StringIO()) as printed,
+        ):
+            tool.prepare(args)
+        summary = json.loads(printed.getvalue())
+        self.assertEqual(summary["release_mode"], "worker-only")
+        self.assertIn("Adam's approval before production", summary["remaining_gates"])
+        with self.assertRaisesRegex(ValueError, "no network fallback"):
+            tool.observed_manifest(
+                argparse.Namespace(observed_manifest=None), {"schema": "maimai-hosting-check-3"}
+            )
+        # Exercise the actual CLI parser's --worker TARGET.json conversion.
+        with (
+            patch.object(
+                sys,
+                "argv",
+                [
+                    "prepare",
+                    "--source",
+                    str(Path.cwd()),
+                    "--release-date",
+                    "2026-12-04",
+                    "--release-mode",
+                    "worker-only",
+                    "--worker",
+                    str(target),
+                    "--transition-acceptance",
+                    str(self.acceptance),
+                    "--base-release",
+                    str(self.base),
+                    "--release",
+                    str(self.root / "parsed"),
+                    "--expected-commit",
+                    "a" * 40,
+                    "--base-commit",
+                    "b" * 40,
+                    "--hosting-check",
+                    str(self.hosting),
+                    "--observed-manifest",
+                    str(self.base / "public/manifest.json"),
+                ],
+            ),
+            patch.object(tool, "DEFAULT_FILES", 1),
+        ):
+            tool.main()
+        self.assertEqual(tool.read(self.root / "parsed/preparation.json")["worker"], self.worker)
+
+    def test_exact_free_boundary_uses_only_recorded_inventory(self):
+        self.assertEqual((tool.DEFAULT_FILES, tool.WORKER_CONFIGURATION_FILES), (20_000, 2))
+        for count in (20_002, 20_003):
+            raw, digest, compressed = fixture_inventory(count)
+            (self.base / "inventory.json.gz").write_bytes(compressed)
+            for name in ("preparation.json", "driver.json", "worker-deployment.json"):
+                value = tool.read(self.base / name)
+                if name == "preparation.json":
+                    value.update(files=count, inventory_sha256=digest)
+                elif name == "driver.json":
+                    value["inventory_sha256"] = digest
+                else:
+                    value["receipt"]["bound"]["inventory_sha256"] = digest
+                self.replace(self.base / name, value)
+            rebind_base(self.base)
+            self.write_acceptance()
+            # Reaching baseline proves the >20,002 gate passed without writing public files.
+            with (
+                patch.object(tool, "baseline", side_effect=ValueError("reached baseline")),
+                self.assertRaisesRegex(
+                    ValueError,
+                    "does not demonstrate capacity" if count == 20_002 else "reached baseline",
+                ),
+            ):
+                tool.prepare(self.arguments())
+
+    def test_data_capacity_shapes_and_redirects(self):
+        import stat
+        from types import SimpleNamespace
+
+        from scripts import prepare_data_release as data
+
+        run = self.pipeline()
+        # This base is unchanged throughout; validate it once before downstream refusals.
+        self.enterContext(patch.object(tool, "baseline", return_value=tool.baseline(self.base)))
+        path = run / "ready.json"
+        ready = tool.read(path)
+        for field in ("release", "capacity"):
+            for value in (None, [], "bad"):
+                changed = copy.deepcopy(ready)
+                if field == "release":
+                    changed[field] = value
+                else:
+                    changed["release"][field] = value
+                self.replace(path, changed)
+                with (
+                    self.subTest(field=field, value=value),
+                    self.assertRaisesRegex(ValueError, "Candidate " + field + " must be an object"),
+                ):
+                    data.prepare(self.arguments(run=run))
+        self.replace(path, ready)
+        review = run / "capacity/review.json"
+        targets = [
+            review,
+            *(review.parent / row["path"] for row in tool.read(review)["evidence"].values()),
+        ]
+        original_lstat = Path.lstat
+        for target in targets:
+            with (
+                self.subTest(target=target.name),
+                patch.object(
+                    Path,
+                    "lstat",
+                    autospec=True,
+                    side_effect=lambda path, target=target: (
+                        SimpleNamespace(st_mode=stat.S_IFLNK)
+                        if path == target
+                        else original_lstat(path)
+                    ),
+                ),
+                self.assertRaisesRegex(ValueError, "Filesystem redirects"),
+            ):
+                data.prepare(self.arguments(run=run))
+
     def test_data_capacity_and_manifest_gates_and_analytics_choices(self):
         from scripts import prepare_data_release as data
 
         run = self.pipeline()
+        # This base is unchanged throughout; validate it once before downstream refusals.
+        self.enterContext(patch.object(tool, "baseline", return_value=tool.baseline(self.base)))
         ready_path = run / "ready.json"
         ready = tool.read(ready_path)
         for capacity in (
@@ -3519,7 +4024,14 @@ class WorkerOnlyPreparation(unittest.TestCase):
             changed = copy.deepcopy(ready)
             changed["release"]["capacity"] = capacity
             self.replace(ready_path, changed)
-            with self.subTest(capacity=capacity), self.assertRaises(ValueError):
+            message = (
+                "requires workers-paid"
+                if capacity.get("profile") != "workers-paid-100000"
+                else "Capacity review hash or size mismatch"
+                if capacity.get("review_sha256") == "e" * 64
+                else "Candidate capacity review differs"
+            )
+            with self.subTest(capacity=capacity), self.assertRaisesRegex(ValueError, message):
                 data.prepare(self.arguments(run=run, export_artwork_source=self.base / "public"))
             self.assertFalse((self.root / "candidate").exists())
         self.replace(ready_path, ready)
@@ -3527,7 +4039,7 @@ class WorkerOnlyPreparation(unittest.TestCase):
         review_path = run / "capacity/review.json"
         original_review = review_path.read_bytes()
         review_path.unlink()
-        with self.assertRaises(FileNotFoundError):
+        with self.assertRaisesRegex(ValueError, "Expected a regular file"):
             data.prepare(self.arguments(run=run))
         review_path.write_bytes(original_review)
         from maimai_intelligence.publication_capacity import read_capacity_review
@@ -3608,7 +4120,7 @@ class WorkerOnlyPreparation(unittest.TestCase):
                     self.assertFalse((args.release / "preparation.json").exists())
         hidden = self.base / "public/.hidden"
         hidden.write_bytes(b"not publishable")
-        self.bind_base()
+        self.bind_base(refresh_inventory=True)
         self.write_acceptance()
         for mode in ("both-hosts", "worker-only"):
             for module in (tool, data):

@@ -33,8 +33,6 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from scripts import site_worker
-
 DEFAULT_FILES = 20_000
 # Wrangler reads _headers and _redirects from the folder as configuration; they are not
 # among the files of a Worker version, so a version holds at least this many fewer.
@@ -80,8 +78,17 @@ def file_sha256(name):
     return value.hexdigest()
 
 
-with open(hosting_path, encoding="utf-8") as stream:
-    hosting = json.load(stream)
+if for_worker:
+    from scripts import site_worker
+
+    try:
+        hosting, hosting_digest = site_worker.read_once(Path(hosting_path), closed=True)
+        site_worker.require(isinstance(hosting, dict), "Hosting check must be an object")
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
+else:
+    with open(hosting_path, encoding="utf-8") as stream:
+        hosting = json.load(stream)
 observed = aware(hosting.get("observed_at"))
 now = datetime.now(UTC)
 if observed is None or not 0 <= (now - observed).total_seconds() <= 3600:
@@ -177,7 +184,7 @@ def worker_review():
     schema 3 must satisfy its production Free-zone contract. Neither reads Pages."""
     if hosting.get("schema") not in ("maimai-hosting-check-2", "maimai-hosting-check-3"):
         raise SystemExit(
-            "The Worker's review needs the hosting check that reads the Worker: maimai-hosting-check-2"
+            "The Worker's review needs maimai-hosting-check-2 or maimai-hosting-check-3"
         )
     account, seen = hosting.get("account_id"), hosting.get("worker")
     if (
@@ -204,10 +211,13 @@ def worker_review():
         raise SystemExit("The Worker does not have one version alone at 100%")
     version = deployed[0]["version_id"]
     try:
-        site_worker.release_context(hosting)
+        mode, _ = site_worker.release_context(hosting)
+        if hosting["schema"] == "maimai-hosting-check-2":
+            site_worker.require(mode == "both-hosts", "Schema-2 hosting requires both-hosts mode")
         if hosting["schema"] == "maimai-hosting-check-3":
-            site_worker.worker_only_hosting(
-                Path(hosting_path),
+            site_worker.validate_worker_only_hosting(
+                hosting,
+                hosting_digest,
                 {
                     "name": seen["name"],
                     "account_id": account,
@@ -336,6 +346,10 @@ def worker_review():
 
     try:
         mode = site_worker.production_base(Path(live_release), preparation, state)
+        site_worker.worker_identity(
+            preparation,
+            {"name": seen["name"], "account_id": account, "zone_id": hosting.get("zone_id")},
+        )
         site_worker.require(
             state["schema"] == "maimai-release-driver-" + ("2" if mode == "worker-only" else "1"),
             "The live release mode and driver schema disagree",
