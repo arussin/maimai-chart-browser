@@ -687,7 +687,6 @@ class CutoverCommands(unittest.TestCase):
             ("redirect-rules", "missing-address-header", "route"),
             # After a rollback the rules may stay while the route is gone.
             ("missing-address-header",),
-            ("route",),
         ):
             with self.subTest(applied=applied):
                 record = self.check(after(applied), applied, planned)
@@ -702,13 +701,137 @@ class CutoverCommands(unittest.TestCase):
         self.refused(
             "redirect-rules step is absent on the zone, not complete", after(()), every[1:2]
         )
-        self.refused("route step is absent on the zone, not complete", after(()), ("route",))
+        self.refused("route step is absent on the zone, not complete", after(every[1:]), every)
         self.refused(
-            "redirect-rules step is complete on the zone, not absent", after(every), ("route",)
+            "redirect-rules step is complete on the zone, not absent", after(every), every[2:]
         )
         self.refused("route step is complete on the zone, not absent", after(every), every[1:])
         with self.assertRaisesRegex(ValueError, "Unknown or repeated step"):
             self.check(after(every), ("route", "route"), planned)
+
+    def test_the_route_is_never_approved_without_both_rule_steps(self):
+        planned = self.planned()
+        # The zone really is in the state named each time: it is the state that is refused,
+        # because the Worker would be answering visitors without the rules.
+        for applied, lacking in (
+            (("route",), "redirect-rules and missing-address-header"),
+            (("redirect-rules", "route"), "missing-address-header"),
+            (("route", "missing-address-header"), "redirect-rules"),
+        ):
+            with self.subTest(applied=applied):
+                self.refused(
+                    "The route is named as applied without " + lacking + ". ",
+                    after(applied),
+                    applied,
+                    planned,
+                )
+                record = self.recover(after(applied), planned)
+                self.assertEqual(record["steps"]["route"], "complete")
+                self.assertEqual(
+                    record["problems"],
+                    [
+                        "A route to the site Worker is on the zone without the whole of "
+                        + lacking
+                        + ": the Worker is answering visitors without those rules. Delete the"
+                        " route first"
+                    ],
+                )
+                self.assertEqual(
+                    record["undo"]["route"],
+                    [
+                        {
+                            "method": "DELETE",
+                            "path": f"/zones/{ZONE}/workers/routes/{identifier(400)}",
+                        }
+                    ],
+                )
+        # A rule step that is there in part protects nobody, and a second planned route is
+        # still a route.
+        reading = after(cutover.STEPS, partial=3)
+        self.assertIn(
+            "A route to the site Worker is on the zone without the whole of redirect-rules: ",
+            self.recover(reading, planned)["problems"][0],
+        )
+        reading = after(("route",))
+        reading["routes"].append(route(401, **ROUTE_BODY))
+        record = self.recover(reading, planned)
+        self.assertEqual(record["steps"]["route"], "partial")
+        self.assertIn(
+            "without the whole of redirect-rules and missing-address-header", record["problems"][0]
+        )
+        # The header rule changed under the route counts as much as the redirect rules.
+        reading = after(cutover.STEPS)
+        reading["response_header_ruleset"]["rules"][0]["enabled"] = False
+        self.assertIn(
+            "A route to the site Worker is on the zone without the whole of"
+            " missing-address-header: ",
+            self.recover(reading, planned)["problems"][-1],
+        )
+        # A route that is not the planned one still sends visitors to the Worker: another
+        # spelling of the pattern, or an earlier route changed to name the site Worker. It is
+        # reported, and it is not offered for removal as the plan's own.
+        for change in ("spelling", "earlier"):
+            with self.subTest(change=change):
+                reading = after(("redirect-rules",))
+                if change == "spelling":
+                    reading["routes"].append(
+                        route(401, "https://MAIMAI.PARTY/*", ROUTE_BODY["script"])
+                    )
+                else:
+                    reading["routes"][1]["script"] = ROUTE_BODY["script"]
+                record = self.recover(reading, planned)
+                self.assertEqual(record["steps"]["route"], "absent")
+                self.assertNotIn("route", record["undo"])
+                self.assertEqual(
+                    record["problems"][-1],
+                    "A route to the site Worker is on the zone without the whole of"
+                    " missing-address-header: the Worker is answering visitors without those"
+                    " rules. Delete the route first",
+                )
+        # A route to the site Worker for another hostname is not this site's concern here.
+        reading = after(())
+        reading["routes"].append(route(401, "other.example/*", ROUTE_BODY["script"]))
+        self.assertNotIn("answering visitors", " ".join(self.recover(reading, planned)["problems"]))
+        # A route to the site Worker that was there before the plan is no step of it. The
+        # plan refuses such a zone; were one planned all the same, check would approve it
+        # only with both rule steps there.
+        earlier = zone_reading()
+        earlier["routes"][1]["script"] = ROUTE_BODY["script"]
+        with self.assertRaisesRegex(
+            ValueError,
+            "A route already sends requests for this hostname to the site Worker: "
+            "maimai.party/api/support/",
+        ):
+            self.plan(earlier)
+        with patch.object(cutover, "check_before"):
+            started = self.planned(earlier)
+            for steps in ((), ("redirect-rules",), ("missing-address-header",)):
+                with self.subTest(earlier=steps):
+                    self.refused(
+                        "A route on the zone sends this hostname to the site Worker without ",
+                        after(steps, earlier),
+                        steps,
+                        started,
+                    )
+                    self.assertIn(
+                        "answering visitors without those rules",
+                        self.recover(after(steps, earlier), started)["problems"][-1],
+                    )
+            for steps in (cutover.STEPS[:2], cutover.STEPS):
+                self.assertEqual(
+                    self.check(after(steps, earlier), steps, started)["applied"], list(steps)
+                )
+        # The refusal comes from the steps named, before anything is read: it is the same on
+        # a zone that holds all three steps and with a reading too old to be used.
+        self.refused("The route is named as applied without ", after(cutover.STEPS), ("route",))
+        stale = after(("route",))
+        stale["read_at"] = "2026-12-01T09:00:00Z"
+        self.refused("The route is named as applied without ", stale, ("route",), planned)
+        self.refused("15 minutes", stale, cutover.STEPS, planned)
+        # Without the route, rules in any part are no problem of this kind.
+        for steps in ((), ("redirect-rules",), ("missing-address-header",), cutover.STEPS[:2]):
+            self.assertEqual(self.recover(after(steps), planned)["problems"], [])
+        self.assertEqual(self.recover(after(cutover.STEPS), planned)["problems"], [])
 
     def test_a_step_that_was_carried_out_differently_is_refused(self):
         every = cutover.STEPS
@@ -818,6 +941,9 @@ class CutoverCommands(unittest.TestCase):
                 "A rule that was there before the redirect-rules step has changed, moved or gone",
                 "The zone has a rule that was neither there before nor planned: redirect-rules",
                 "The zone has a route that was neither there before nor planned",
+                # The redirect rules are no longer there as planned, and the route is.
+                "A route to the site Worker is on the zone without the whole of redirect-rules:"
+                " the Worker is answering visitors without those rules. Delete the route first",
                 "A ruleset in another phase was added, changed or removed",
             ],
         )
@@ -832,7 +958,7 @@ class CutoverCommands(unittest.TestCase):
             ["A rule that was there before the redirect-rules step has changed, moved or gone"],
         )
         # A zone exactly as planned has nothing to report.
-        clean = self.recover(after(("route",)), planned)
+        clean = self.recover(after(cutover.STEPS), planned)
         self.assertEqual((clean["steps"]["route"], clean["problems"]), ("complete", []))
 
     def test_only_the_approved_plan_made_from_its_own_reading_is_accepted(self):
@@ -891,15 +1017,17 @@ class CutoverCommands(unittest.TestCase):
         common = ["--plan", str(output), "--plan-sha256", shown["sha256"]]
         common += ["--planned-from", str(reading)]
         record = self.root / "check.json"
-        arguments = ["check", *common, "--reading", str(self.file(after(("route",))))]
-        arguments += ["--applied", "route", "--output", str(record)]
+        arguments = ["check", *common, "--reading", str(self.file(after(cutover.STEPS)))]
+        arguments += ["--applied", *cutover.STEPS, "--output", str(record)]
         with patch.object(sys, "stdout", io.StringIO()) as printed:
             self.assertEqual(cutover.main(arguments), 0)
         written = json.loads(record.read_text("utf-8"))
-        self.assertEqual((written["applied"], written["plan_sha256"]), (["route"], shown["sha256"]))
+        self.assertEqual(
+            (written["applied"], written["plan_sha256"]), (list(cutover.STEPS), shown["sha256"])
+        )
         self.assertEqual(json.loads(printed.getvalue())["undo"], written["undo"])
         report = self.root / "recover.json"
-        arguments = ["recover", *common, "--reading", str(self.file(after(("route",))))]
+        arguments = ["recover", *common, "--reading", str(self.file(after(cutover.STEPS)))]
         with patch.object(sys, "stdout", io.StringIO()) as printed:
             self.assertEqual(cutover.main([*arguments, "--output", str(report)]), 0)
         self.assertEqual(json.loads(printed.getvalue())["steps"]["route"], "complete")

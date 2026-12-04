@@ -6,7 +6,8 @@ is saved to a file this tool reads.
 
   plan     from a saved reading of the zone: the requests for each step, in order
   check    a fresh reading against the plan: before anything is applied, or after some steps;
-           for the steps that are applied it also writes the requests that undo them
+           for the steps that are applied it also writes the requests that undo them. The
+           route is accepted as applied only with both rule steps
   recover  a fresh reading of a zone that is not as planned (a step carried out in part, or
            something else changed): what of the plan is there, how to undo it, what is wrong
 
@@ -399,7 +400,7 @@ def check_route(route: dict[str, Any], host: str) -> None:
     )
 
 
-def check_before(host: str, reading: dict[str, Any]) -> None:
+def check_before(host: str, worker: str, reading: dict[str, Any]) -> None:
     """Refuse a zone the new rules and route would not behave on as they were tested."""
     name = reading["zone"]["name"]
     require(host == name or host.endswith("." + name), "The hostname is not in the reading's zone")
@@ -415,6 +416,14 @@ def check_before(host: str, reading: dict[str, Any]) -> None:
             )
     for route in reading["route"]:
         check_route(route, host)
+        # The plan's starting state is one in which the site Worker answers nobody on
+        # this hostname. A more specific route to it would already be answering, and
+        # without the rules.
+        require(
+            not (route["script"] == worker and site_worker.route_reaches(route["pattern"], host)),
+            "A route already sends requests for this hostname to the site Worker: "
+            + route["pattern"],
+        )
 
 
 def plan(host: str, worker: str, reading_path: Path, review_path: Path | None) -> dict[str, Any]:
@@ -423,7 +432,7 @@ def plan(host: str, worker: str, reading_path: Path, review_path: Path | None) -
         "Invalid Worker name",
     )
     reading = checked_reading(reading_path, fresh=False)
-    check_before(host, reading)
+    check_before(host, worker, reading)
     earlier = earlier_rules(review_path, reading, host)
     zone = reading["zone"]["id"]
     wanted = wanted_rules(host)
@@ -548,6 +557,12 @@ def zone_state(value: dict[str, Any], reading: dict[str, Any]) -> dict[str, Any]
         problems.append("The zone has a route that was neither there before nor planned")
     states["route"] = {
         "state": "absent" if not ours else "complete" if len(ours) == 1 else "partial",
+        # Also true for a route that is not the planned one: another spelling of the
+        # pattern, or an earlier route changed to name the site Worker.
+        "reaches_worker": any(
+            route["script"] == worker and site_worker.route_reaches(route["pattern"], host)
+            for route in reading["route"]
+        ),
         "undo": [
             {"method": "DELETE", "path": f"/zones/{zone}/workers/routes/{route['id']}"}
             for route in ours
@@ -577,11 +592,29 @@ def opened(args: argparse.Namespace) -> Any:
     return record, zone_state(value, reading)
 
 
+def rules_the_route_lacks(present: Any) -> list[str]:
+    """The rule steps that are not among ``present`` although the route is. The rules go in
+    before the route and come out after it, so the Worker never answers visitors without
+    them: a zone with the route and without a rule step is in no state the cutover or its
+    rollback passes through."""
+    if "route" not in present:
+        return []
+    return [step for step in PHASES if step not in present]
+
+
 def check(args: argparse.Namespace) -> dict[str, Any]:
     """The zone is exactly the plan's starting state plus the steps named, or this refuses."""
     applied = list(args.applied)
     require(
         len(set(applied)) == len(applied) and set(applied) <= set(STEPS), "Unknown or repeated step"
+    )
+    lacking = rules_the_route_lacks(applied)
+    require(
+        not lacking,
+        "The route is named as applied without "
+        + " and ".join(lacking)
+        + ". The rules go in before the route and come out after it, so check approves no"
+        " such state: use recover",
     )
     record, state = opened(args)
     for step in STEPS:
@@ -593,6 +626,17 @@ def check(args: argparse.Namespace) -> dict[str, Any]:
             "The " + step + " step is " + found["state"] + " on the zone, not " + expected,
         )
     require(not state["elsewhere"], "; ".join(state["elsewhere"]))
+    # A route that is not a step of the plan can send this hostname to the site Worker
+    # too, and the steps named do not speak for it. The plan refuses a zone that starts
+    # that way; this holds the same line for whatever is read now.
+    if state["steps"]["route"]["reaches_worker"]:
+        lacking = rules_the_route_lacks({*applied, "route"})
+        require(
+            not lacking,
+            "A route on the zone sends this hostname to the site Worker without "
+            + " and ".join(lacking)
+            + ": use recover",
+        )
     return {
         "schema": CHECK_SCHEMA,
         **record,
@@ -613,11 +657,24 @@ def recover(args: argparse.Namespace) -> dict[str, Any]:
     there in whole or in part, the requests that remove what is there, and what is wrong."""
     record, state = opened(args)
     problems = [problem for step in STEPS for problem in state["steps"][step]["problems"]]
+    # Any route to the site Worker sends visitors to it, the planned one or not; a rule step
+    # protects them only when the whole of it is there.
+    found = {step: state["steps"][step]["state"] for step in STEPS}
+    present = [step for step in PHASES if found[step] == "complete"]
+    if found["route"] != "absent" or state["steps"]["route"]["reaches_worker"]:
+        present.append("route")
+    lacking = rules_the_route_lacks(present)
+    if lacking:
+        problems.append(
+            "A route to the site Worker is on the zone without the whole of "
+            + " and ".join(lacking)
+            + ": the Worker is answering visitors without those rules. Delete the route first"
+        )
     return {
         "schema": RECOVERY_SCHEMA,
         **record,
-        "steps": {step: state["steps"][step]["state"] for step in STEPS},
-        "undo": {step: found["undo"] for step, found in state["steps"].items() if found["undo"]},
+        "steps": found,
+        "undo": {step: held["undo"] for step, held in state["steps"].items() if held["undo"]},
         "problems": problems + state["elsewhere"],
     }
 
