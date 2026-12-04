@@ -44,6 +44,9 @@ class WorkerFlows(unittest.TestCase):
         # Prepare once; restore the complete fixture at the same paths for each test.
         # Only catalog/preparation-specific tests build again. No receipt rebinding or
         # mock preparation is needed, and each flow still validates real bytes.
+        # CI uses an installed wheel; fixture source binding is deliberately local.
+        bound = Path(__file__).resolve().parents[1] / "src/maimai_intelligence/public_release.py"
+        cls.enterClassContext(patch.object(driver, "loaded_library", return_value=bound))
         directory = tempfile.TemporaryDirectory()
         cls.addClassCleanup(directory.cleanup)
         cls._fixture_root = Path(directory.name)
@@ -223,10 +226,10 @@ class WorkerFlows(unittest.TestCase):
 
     def approval(self, stage="worker-deploy", *, recovery=False, history=None):
         state = driver.load(self.release)[1]
-        binding = worker_release.approval_binding(self.release, state)
+        binding = worker_release.approval_binding(driver, self.release, state)
         if recovery:
-            source, target = worker_release.recovery_source(self.release, state, history)
-            latest = worker_release.actions(self.release, state)
+            source, target = worker_release.recovery_source(driver, self.release, state, history)
+            latest = worker_release.actions(driver, self.release, state)
             binding.update(
                 stage=stage,
                 target_version=target if stage == "worker-rollback" else self.VERSION,
@@ -238,7 +241,7 @@ class WorkerFlows(unittest.TestCase):
                 else None,
             )
             binding["target_manifest_sha256"] = worker_release.recovery_manifest(
-                self.release, state, stage, binding["target_version"], binding
+                driver, self.release, state, stage, binding["target_version"], binding
             )
         path = self.root / "approval.json"
         self.replace(
@@ -389,7 +392,7 @@ class WorkerFlows(unittest.TestCase):
         orphan = self.release / "worker-action-0001.json"
         self.replace(orphan, {})
         for action in (
-            lambda: worker_release.actions(self.release, state),
+            lambda: worker_release.actions(driver, self.release, state),
             lambda: driver.status(self.release),
             lambda: driver.retain(self.release, self.root / "bad.zip", self.root),
         ):
@@ -457,14 +460,14 @@ class WorkerFlows(unittest.TestCase):
                 self.subTest(record=value),
                 self.assertRaisesRegex(ValueError, "deployment record"),
             ):
-                worker_release.recovery_source(self.release, state, None)
+                worker_release.recovery_source(driver, self.release, state, None)
         recorded.unlink()
         path = self.release / "command-0002.json"
         original = tool.read(path)
         for observed in (None, 1, [], "invalid", {**original["observed"], "replaced": [None]}):
             self.replace(path, {**original, "observed": observed})
             with self.subTest(observed=observed), self.assertRaises(ValueError):
-                worker_release.recovery_source(self.release, state, None)
+                worker_release.recovery_source(driver, self.release, state, None)
 
     def test_not_started_deploy_must_have_no_execution_evidence(self):
         self.prepare()
@@ -509,7 +512,7 @@ class WorkerFlows(unittest.TestCase):
         approval = tool.read(path)
         self.assertEqual(approval["target_version"], self.worker["base_version"])
         self.assertEqual(
-            worker_release.recovery_after(self.release, approval["source"]),
+            worker_release.recovery_after(driver, self.release, approval["source"]),
             tool.read(later)["finished_at"],
         )
         self.replace(path, {**approval, "approved_at": tool.read(first)["finished_at"]})
@@ -665,13 +668,17 @@ class WorkerFlows(unittest.TestCase):
             patch.object(driver, "not_ahead"),
             patch.object(driver, "clock", side_effect=[edge, edge + timedelta(seconds=1)]) as clock,
         ):
-            worker_release.command(self.release, state, "worker-rollback", approval, hosting)
+            worker_release.command(
+                driver, self.release, state, "worker-rollback", approval, hosting
+            )
         self.assertEqual(clock.call_count, 1)
         gate = tool.read(self.release / "worker-action-0001-gate.json")
         self.assertEqual(gate["created_at"], site_worker.stamp(edge))
         with patch.object(tool, "checked", side_effect=checked):
             with self.assertRaisesRegex(ValueError, "Filesystem redirects"):
-                worker_release.runnable(self.release, state, "worker-rollback", hosting, edge)
+                worker_release.runnable(
+                    driver, self.release, state, "worker-rollback", hosting, edge
+                )
 
     def test_capacity_time_hash_profile_and_retained_evidence(self):
         from maimai_intelligence import publication_capacity
@@ -705,7 +712,7 @@ class WorkerFlows(unittest.TestCase):
         self.assertLess(checked_at, clock.return_value)
         self.run_stage("worker-version")
         with patch.object(driver, "clock", return_value=checked_at + timedelta(days=2)):
-            worker_release.approval_binding(self.release, state)
+            worker_release.approval_binding(driver, self.release, state)
         for field, value in (
             ("capacity_checked_at", (checked_at - timedelta(hours=1)).isoformat()),
             ("capacity_review_sha256", "f" * 64),
@@ -714,7 +721,7 @@ class WorkerFlows(unittest.TestCase):
                 self.subTest(field=field),
                 self.assertRaisesRegex(ValueError, "Capacity preparation binding changed"),
             ):
-                worker_release.approval_binding(self.release, {**state, field: value})
+                worker_release.approval_binding(driver, self.release, {**state, field: value})
         review_path = self.release / "capacity/review.json"
         review = real_read(review_path, state["capacity_review_sha256"], now=checked_at)
         wrong_profile = SimpleNamespace(
@@ -722,12 +729,12 @@ class WorkerFlows(unittest.TestCase):
         )
         with patch.object(publication_capacity, "read_capacity_review", return_value=wrong_profile):
             with self.assertRaisesRegex(ValueError, "Capacity profile differs"):
-                worker_release.approval_binding(self.release, state)
+                worker_release.approval_binding(driver, self.release, state)
         for path in sorted((self.release / "capacity").iterdir()):
             original = path.read_bytes()
             path.write_bytes(original + b" ")
             with self.subTest(file=path.name), self.assertRaisesRegex(ValueError, "hash|integrity"):
-                worker_release.approval_binding(self.release, state)
+                worker_release.approval_binding(driver, self.release, state)
             with self.assertRaisesRegex(ValueError, "hash|integrity"):
                 driver.load(self.release)
             path.write_bytes(original)
@@ -756,10 +763,10 @@ class WorkerFlows(unittest.TestCase):
             "worker-deploy", record=False, output=fixtures.deploy_transcript(other, self.VERSION)
         )
         state = driver.load(self.release)[1]
-        source, target = worker_release.recovery_source(self.release, state, None)
+        source, target = worker_release.recovery_source(driver, self.release, state, None)
         self.assertEqual(target, other)
         approval = {
-            **worker_release.approval_binding(self.release, state),
+            **worker_release.approval_binding(driver, self.release, state),
             "approved_by": "Adam",
             "approved": True,
             "approved_at": runner.now(),
@@ -866,7 +873,10 @@ class WorkerFlows(unittest.TestCase):
         prepared = tool.read(self.release / "preparation.json")
         with self.assertRaisesRegex(ValueError, "specification"):
             worker_release.preparation(
-                self.release, state["spec"], {**prepared, "schema": "maimai-interface-release-1"}
+                driver,
+                self.release,
+                state["spec"],
+                {**prepared, "schema": "maimai-interface-release-1"},
             )
         (self.base / "worker-deployment.json").unlink()
         with self.assertRaises((ValueError, FileNotFoundError)):
@@ -1062,10 +1072,10 @@ class WorkerFlows(unittest.TestCase):
             receipt,
         )
         state = driver.load(self.release)[1]
-        source, target = worker_release.recovery_source(self.release, state, None)
+        source, target = worker_release.recovery_source(driver, self.release, state, None)
         self.assertEqual(target, other)
         approval = {
-            **worker_release.approval_binding(self.release, state),
+            **worker_release.approval_binding(driver, self.release, state),
             "approved_by": "Adam",
             "approved": True,
             "approved_at": runner.now(),

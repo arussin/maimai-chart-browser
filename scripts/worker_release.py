@@ -7,11 +7,12 @@ is an append-only sequence, independent of the original forward records.
 from pathlib import Path
 
 from scripts import prepare_interface_release as tool
-from scripts import release_driver as d
 from scripts import site_worker as site
 
+# Driver operations receive their caller explicitly to keep this module below the driver.
 
-def preparation(release, spec, value, *, retained=False):
+
+def preparation(d, release, spec, value, *, retained=False):
     expected = "maimai-" + ("interface" if spec["kind"] == "interface" else "data") + "-release-2"
     tool.require(
         value.get("schema") == expected
@@ -39,7 +40,7 @@ def preparation(release, spec, value, *, retained=False):
         tool.require(value.get("candidate_run") == spec["run"], "Catalog candidate differs")
 
 
-def capacity_binding(release, state):
+def capacity_binding(d, release, state):
     prepared = tool.read(release / "preparation.json")
     capacity = {}
     if state["spec"]["kind"] == "catalog":
@@ -65,10 +66,10 @@ def capacity_binding(release, state):
     return capacity
 
 
-def approval_binding(release, state):
+def approval_binding(d, release, state):
     prepared = tool.read(release / "preparation.json")
     return {
-        **capacity_binding(release, state),
+        **capacity_binding(d, release, state),
         "release_mode": "worker-only",
         "environment": "production",
         "release": str(release),
@@ -85,7 +86,7 @@ def approval_binding(release, state):
     }
 
 
-def approve(value, binding, after):
+def approve(d, value, binding, after):
     tool.require(
         isinstance(value, dict)
         and set(value) == set(binding) | {"approved_by", "approved", "approved_at", "evidence"},
@@ -104,10 +105,10 @@ def approve(value, binding, after):
     d.not_ahead(value["approved_at"], "The approval time")
 
 
-def production_gate(release, state, value=None):
+def production_gate(d, release, state, value=None):
     value = tool.read(release / "production-gate.json") if value is None else value
     version = d.worker_version_record(release, state)
-    approve(value["approval"], approval_binding(release, state), version["ran_at"])
+    approve(d, value["approval"], approval_binding(d, release, state), version["ran_at"])
     tool.require(
         value
         == {
@@ -120,16 +121,16 @@ def production_gate(release, state, value=None):
     return value
 
 
-def deployment(release, state, value=None, *, build=False):
+def deployment(d, release, state, value=None, *, build=False):
     value = tool.read(release / "worker-deployment.json") if value is None else value
     version = d.worker_version_record(release, state)
-    gate = production_gate(release, state)
+    gate = production_gate(d, release, state)
     worker = state["spec"]["worker"]
     checks = d.stage_checks(value["checks"], release, state, "worker-deploy")
     recovery = value.get("recovery_record")
     recovery_gate = None
     if recovery is not None:
-        actions(release, state)
+        actions(d, release, state)
         matches = [
             path for path in action_paths(release) if action_record_path(path).name == recovery
         ]
@@ -155,7 +156,7 @@ def deployment(release, state, value=None, *, build=False):
         command,
         value["released_at"],
         approval["approved_at"],
-        bound=action_binding(release, state, recovery_gate[0], recovery_gate[1])
+        bound=action_binding(d, release, state, recovery_gate[0], recovery_gate[1])
         if recovery_gate
         else None,
         versions=(approval["current_version"], approval["target_version"])
@@ -168,7 +169,7 @@ def deployment(release, state, value=None, *, build=False):
         "The command did not report the approved version deployed",
     )
     if recovery_gate:
-        _, rollback = recovery_source(release, state, recovery_gate[1]["history_check"])
+        _, rollback = recovery_source(d, release, state, recovery_gate[1]["history_check"])
         evidence = "the preserved first deploy evidence, through " + recovery
     else:
         rollback, evidence = d.replaced_version(worker, version["version_id"], proof, checks)
@@ -240,18 +241,18 @@ def first_deploy(release):
     raise ValueError("Rollback requires the recorder's first deploy receipt")
 
 
-def recovery_source(release, state, history):
+def recovery_source(d, release, state, history):
     recorded = release / "worker-deployment.json"
     if recorded.exists():
         value = tool.read(recorded)
         tool.require(isinstance(value, dict), "Not a Worker deployment record")
         if "recovery_record" not in value:
-            value = deployment(release, state)
+            value = deployment(d, release, state)
             return {"record": recorded.name, "sha256": d.digest(recorded)}, value[
                 "rollback_version"
             ]
     path, receipt = first_deploy(release)
-    gate = production_gate(release, state)
+    gate = production_gate(d, release, state)
     version = d.worker_version_record(release, state)["version_id"]
     observed = receipt.get("observed", {})
     tool.require(isinstance(observed, dict), "Receipt lacks what the command reported")
@@ -343,7 +344,7 @@ def action_record_path(path):
     return path.with_name(path.name.replace("-gate.json", ".json"))
 
 
-def recovery_manifest(release, state, stage, target, approval):
+def recovery_manifest(d, release, state, stage, target, approval):
     if stage == "worker-deploy":
         return d.digest(release / "public/manifest.json")
     if target == state["spec"]["worker"]["base_version"]:
@@ -365,7 +366,7 @@ def recovery_manifest(release, state, stage, target, approval):
     return approval["target_manifest_sha256"]
 
 
-def recovery_after(release, source):
+def recovery_after(d, release, source):
     value = tool.read(release / source["record"])
     after = value.get("released_at") or value.get("finished_at") or value["started_at"]
     for path in command_paths(release):
@@ -380,14 +381,14 @@ def recovery_after(release, source):
     return after
 
 
-def actions(release, state):
+def actions(d, release, state):
     """Validate every numbered gate/record, including old cycles, before any new action."""
     previous = None
     latest = None
     for number, path in enumerate(action_paths(release), 1):
         tool.require(latest is None or latest[2] is not None, "An earlier recovery is unresolved")
         gate = tool.read(path)
-        source, rollback = recovery_source(release, state, gate.get("history_check"))
+        source, rollback = recovery_source(d, release, state, gate.get("history_check"))
         version = d.worker_version_record(release, state)
         stage = gate.get("stage")
         tool.require(
@@ -404,7 +405,7 @@ def actions(release, state):
                 latest[1]["stage"] != stage, "Recovery must follow the last recorded action"
             )
         binding = {
-            **approval_binding(release, state),
+            **approval_binding(d, release, state),
             "stage": stage,
             "target_version": target,
             "current_version": current,
@@ -412,11 +413,11 @@ def actions(release, state):
             "history_check": gate.get("history_check"),
             "previous_action_sha256": previous,
             "target_manifest_sha256": recovery_manifest(
-                release, state, stage, target, gate["approval"]
+                d, release, state, stage, target, gate["approval"]
             ),
         }
-        after = latest[2]["released_at"] if latest else recovery_after(release, source)
-        approve(gate["approval"], binding, after)
+        after = latest[2]["released_at"] if latest else recovery_after(d, release, source)
+        approve(d, gate["approval"], binding, after)
         observed = gate["worker_observed"]
         site.checked_observation(
             observed,
@@ -440,13 +441,13 @@ def actions(release, state):
         record_path = action_record_path(path)
         record = None
         if record_path.exists():
-            record = action_record(release, state, path, gate, tool.read(record_path))
+            record = action_record(d, release, state, path, gate, tool.read(record_path))
             previous = d.digest(record_path)
         latest = path, gate, record
     return latest
 
 
-def action_binding(release, state, path, gate):
+def action_binding(d, release, state, path, gate):
     return {
         **d.receipt_binding(release, state, gate["stage"]),
         path.name: d.digest(path),
@@ -455,7 +456,7 @@ def action_binding(release, state, path, gate):
     }
 
 
-def action_record(release, state, path, gate, value, *, build=False):
+def action_record(d, release, state, path, gate, value, *, build=False):
     target, current = (gate["approval"][key] for key in ("target_version", "current_version"))
     receipt = d.checked_receipt(
         value["receipt"],
@@ -465,7 +466,7 @@ def action_record(release, state, path, gate, value, *, build=False):
         gate["command"],
         value["released_at"],
         gate["approval"]["approved_at"],
-        bound=action_binding(release, state, path, gate),
+        bound=action_binding(d, release, state, path, gate),
         versions=(current, target),
     )
     tool.require(
@@ -517,7 +518,7 @@ def action_record(release, state, path, gate, value, *, build=False):
     return expected
 
 
-def stage_argv(release, state, stage):
+def stage_argv(d, release, state, stage):
     d.require_stage(state, stage)
     if stage == "worker-version":
         tool.require(
@@ -527,7 +528,7 @@ def stage_argv(release, state, stage):
             not (release / "worker-version.json").exists(), "Worker version already recorded"
         )
         return d.worker_argv(release, state, stage)
-    latest = actions(release, state)
+    latest = actions(d, release, state)
     if latest:
         tool.require(
             latest[2] is None and latest[1]["stage"] == stage,
@@ -543,8 +544,8 @@ def stage_argv(release, state, stage):
     )
 
 
-def command(release, state, stage, approval, hosting):
-    latest = actions(release, state)
+def command(d, release, state, stage, approval, hosting):
+    latest = actions(d, release, state)
     recovery = stage == "worker-rollback" or (stage == "worker-deploy" and latest is not None)
     if recovery:
         if latest and latest[2] is None:
@@ -558,7 +559,7 @@ def command(release, state, stage, approval, hosting):
                 "Recovery requires its own approval and fresh hosting check",
             )
             value = tool.read(approval)
-            source, target = recovery_source(release, state, value.get("history_check"))
+            source, target = recovery_source(d, release, state, value.get("history_check"))
             version = d.worker_version_record(release, state)["version_id"]
             current = version if stage == "worker-rollback" else target
             target = target if stage == "worker-rollback" else version
@@ -585,7 +586,7 @@ def command(release, state, stage, approval, hosting):
             }
             # Validate before writing, with the same bindings used by actions().
             binding = {
-                **approval_binding(release, state),
+                **approval_binding(d, release, state),
                 "stage": stage,
                 "target_version": target,
                 "current_version": current,
@@ -594,7 +595,9 @@ def command(release, state, stage, approval, hosting):
                 "previous_action_sha256": d.digest(action_record_path(latest[0]))
                 if latest
                 else None,
-                "target_manifest_sha256": recovery_manifest(release, state, stage, target, value),
+                "target_manifest_sha256": recovery_manifest(
+                    d, release, state, stage, target, value
+                ),
             }
             tool.require(
                 (latest is None and stage == "worker-rollback")
@@ -602,9 +605,10 @@ def command(release, state, stage, approval, hosting):
                 "Recovery sequence differs",
             )
             approve(
+                d,
                 value,
                 binding,
-                latest[2]["released_at"] if latest else recovery_after(release, source),
+                latest[2]["released_at"] if latest else recovery_after(d, release, source),
             )
             tool.save(release / f"worker-action-{number:04d}-gate.json", gate)
     elif stage == "worker-deploy":
@@ -613,9 +617,9 @@ def command(release, state, stage, approval, hosting):
         gate = {
             "schema": "maimai-worker-production-gate-1",
             "approval": tool.read(approval),
-            "command": stage_argv(release, state, stage),
+            "command": stage_argv(d, release, state, stage),
         }
-        production_gate(release, state, gate)
+        production_gate(d, release, state, gate)
         path = release / "production-gate.json"
         if path.exists():
             tool.require(
@@ -627,7 +631,7 @@ def command(release, state, stage, approval, hosting):
         tool.require(
             approval is None and hosting is None, "Worker upload takes neither approval nor hosting"
         )
-    argv = stage_argv(release, state, stage)
+    argv = stage_argv(d, release, state, stage)
     print(d.powershell(argv))
     print(
         "Run it with: python -B -m scripts.run_release_command --release "
@@ -639,15 +643,15 @@ def command(release, state, stage, approval, hosting):
     )
 
 
-def runnable(release, state, stage, hosting, at):
-    argv = stage_argv(release, state, stage)
-    latest = actions(release, state)
+def runnable(d, release, state, stage, hosting, at):
+    argv = stage_argv(d, release, state, stage)
+    latest = actions(d, release, state)
     before, observed = None, None
     bound = d.receipt_binding(release, state, stage)
     if stage == "worker-version":
         tool.require(hosting is None, "Worker upload does not take hosting")
     else:
-        gate = latest[1] if latest else production_gate(release, state)
+        gate = latest[1] if latest else production_gate(d, release, state)
         before = gate["approval"]["approved_at"]
         versions = (
             (gate["approval"]["current_version"], gate["approval"]["target_version"])
@@ -664,7 +668,7 @@ def runnable(release, state, stage, hosting, at):
             site.MAX_ACTION_AGE,
         )
         if latest:
-            bound = action_binding(release, state, latest[0], gate)
+            bound = action_binding(d, release, state, latest[0], gate)
     return {
         "schema": d.WORKER_ONLY_RECEIPT_SCHEMA,
         "release": str(release),
@@ -682,7 +686,7 @@ def runnable(release, state, stage, hosting, at):
 
 
 def record(
-    release, state, stage, deployment_id, checks_path, ran_at, released_by, version_id, receipt
+    d, release, state, stage, deployment_id, checks_path, ran_at, released_by, version_id, receipt
 ):
     tool.require(
         deployment_id is None and d.is_uuid(version_id) and receipt is not None,
@@ -690,7 +694,7 @@ def record(
     )
     d.not_ahead(ran_at, "The time given for this stage")
     checks, proof = tool.read(checks_path), tool.read(receipt)
-    latest = actions(release, state)
+    latest = actions(d, release, state)
     if latest:
         tool.require(
             latest[2] is None
@@ -704,15 +708,15 @@ def record(
             "released_at": ran_at,
             "released_by": released_by,
         }
-        value = action_record(release, state, latest[0], latest[1], draft, build=True)
+        value = action_record(d, release, state, latest[0], latest[1], draft, build=True)
         tool.save(action_record_path(latest[0]), value)
         if stage == "worker-deploy" and not (release / "worker-deployment.json").exists():
             draft["recovery_record"] = action_record_path(latest[0]).name
             tool.save(
-                release / "worker-deployment.json", deployment(release, state, draft, build=True)
+                release / "worker-deployment.json", deployment(d, release, state, draft, build=True)
             )
     elif stage == "worker-version":
-        stage_argv(release, state, stage)
+        stage_argv(d, release, state, stage)
         event = {
             "ran_at": ran_at,
             "reported_by": released_by,
@@ -730,6 +734,7 @@ def record(
             not (release / "worker-deployment.json").exists(), "Worker deploy already recorded"
         )
         value = deployment(
+            d,
             release,
             state,
             {"released_at": ran_at, "released_by": released_by, "checks": checks, "receipt": proof},
@@ -738,13 +743,13 @@ def record(
         tool.save(release / "worker-deployment.json", value)
 
 
-def retained_chain(release, state):
+def retained_chain(d, release, state):
     for stage in d.stages(state):
         if stage == "worker-version":
             d.worker_version_record(release, state)
         elif stage == "worker-deploy":
-            deployment(release, state)
-    latest = actions(release, state)
+            deployment(d, release, state)
+    latest = actions(d, release, state)
     tool.require(
         latest is None or (latest[2] is not None and latest[1]["stage"] == "worker-deploy"),
         "Retain a successful forward release, not an unresolved or rolled-back release",
@@ -766,23 +771,23 @@ def retention_path(release, *, new=False):
     )
 
 
-def latest_action_sha(release, state):
-    latest = actions(release, state)
+def latest_action_sha(d, release, state):
+    latest = actions(d, release, state)
     return d.digest(action_record_path(latest[0])) if latest and latest[2] else None
 
 
-def retentions(release, state):
+def retentions(d, release, state):
     """Validate the whole archive chain, even when a later recovery is pending."""
     last = retention_path(release)
     if not last.exists():
         return None
-    actions(release, state)
+    actions(d, release, state)
     known = [None] + [
         d.digest(action_record_path(path))
         for path in action_paths(release)
         if action_record_path(path).exists() and tool.read(path)["stage"] == "worker-deploy"
     ]
-    facts = deployment(release, state)
+    facts = deployment(d, release, state)
     previous, previous_index, value = None, -1, None
     for path in [release / "retention.json", *sorted(release.glob("retention-*.json"))]:
         value = tool.read(path)
@@ -814,9 +819,9 @@ def retentions(release, state):
     return value
 
 
-def status(release, state):
-    actions(release, state)
-    value = retentions(release, state)
+def status(d, release, state):
+    actions(d, release, state)
+    value = retentions(d, release, state)
     done = ["prepare"]
     for stage in d.stages(state):
         if stage == "worker-rollback":
@@ -824,14 +829,17 @@ def status(release, state):
         if stage == "worker-deploy":
             if not (release / "production-gate.json").exists():
                 return {"complete": done, "next_gate": "Adam's production approval"}
-            production_gate(release, state)
+            production_gate(d, release, state)
             done.append("production approval recorded")
         if not (release / d.RECORDS[stage]).exists():
-            latest = actions(release, state)
+            latest = actions(d, release, state)
             return {"complete": done, "next_gate": "recovery" if latest else stage + " and checks"}
-        (d.worker_version_record if stage == "worker-version" else deployment)(release, state)
+        if stage == "worker-version":
+            d.worker_version_record(release, state)
+        else:
+            deployment(d, release, state)
         done.append(stage + " recorded")
-    latest = actions(release, state)
+    latest = actions(d, release, state)
     if latest:
         done.append(
             "recovery " + str(latest[1]["number"]) + (" recorded" if latest[2] else " pending")
@@ -840,7 +848,7 @@ def status(release, state):
             return {"complete": done, "next_gate": "recovery"}
     if value is None:
         return {"complete": done, "next_gate": "retain"}
-    if value.get("latest_action_sha256") != latest_action_sha(release, state):
+    if value.get("latest_action_sha256") != latest_action_sha(d, release, state):
         return {"complete": done, "next_gate": "retain"}
     return {
         "complete": [*done, "retained archive verified"],

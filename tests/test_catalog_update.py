@@ -5,7 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from maimai_analyzer.dataset import SOURCE_LOCK
 from maimai_intelligence.lab import build_lab
@@ -229,10 +229,10 @@ class CatalogUpdateTests(unittest.TestCase):
         receipt = update.verify_candidate(run)
         self.assertEqual(receipt["release"]["capacity"]["review_sha256"], digest)
         self.assertFalse(any("capacity" in name for name in receipt["files"]))
-        self.calls, self.actor, self.deployed = [], "arussin", False
+        self.runner = Mock(side_effect=AssertionError("Retired publisher ran a command"))
         with self.assertRaisesRegex(ValueError, "retired"):
             update.publish_update(run, runner=self.runner)
-        self.assertFalse(self.deployed)
+        self.runner.assert_not_called()
         self.assertFalse((run / "publish-attempt.json").exists())
         (run / "capacity/cost.json").write_text("changed")
         with self.assertRaisesRegex(ValueError, "integrity mismatch"):
@@ -283,14 +283,13 @@ class CatalogUpdateTests(unittest.TestCase):
                 run = self.prepare(capacity_review=path, capacity_sha256=digest)
                 update.verify_candidate(run)
                 self.rewrite_ready(run, change)
-                self.calls, self.actor, self.deployed = [], "arussin", False
+                self.runner = Mock(side_effect=AssertionError("Retired publisher ran a command"))
                 with self.subTest(worker=worker, change=change.__name__):
                     with self.assertRaisesRegex(ValueError, message):
                         update.verify_candidate(run)
                     with self.assertRaisesRegex(ValueError, "retired"):
                         update.publish_update(run, runner=self.runner)
-                    self.assertEqual(self.calls, [])
-                    self.assertFalse(self.deployed)
+                    self.runner.assert_not_called()
                     self.assertFalse((run / "publish-attempt.json").exists())
             # Nor can the receipt leave out the attempt whose inputs it is held to, even
             # with the attempt's own record and the staged review taken away as well.
@@ -305,7 +304,7 @@ class CatalogUpdateTests(unittest.TestCase):
                     update.verify_candidate(run)
                 with self.assertRaisesRegex(ValueError, "retired"):
                     update.publish_update(run, runner=self.runner)
-                self.assertEqual(self.calls, [])
+                self.runner.assert_not_called()
         # A candidate prepared without a review names the default profile, has nothing
         # staged, and is held to the default file limit.
         for change in (emptied, removed):
@@ -358,21 +357,11 @@ class CatalogUpdateTests(unittest.TestCase):
         # The same public files as a candidate prepared without a review.
         self.assertEqual(receipt["files"], update.verify_candidate(self.prepare())["files"])
         # The retired command stops before it calls anything.
-        self.calls, self.actor, self.deployed = [], "arussin", False
+        self.runner = Mock(side_effect=AssertionError("Retired publisher ran a command"))
         with self.assertRaisesRegex(ValueError, "Direct catalog publish and refresh are retired"):
             update.publish_update(run, runner=self.runner)
-        self.assertEqual(self.calls, [])
-        self.assertFalse(self.deployed)
+        self.runner.assert_not_called()
         self.assertFalse((run / "publish-attempt.json").exists())
-        # Nor does it upload under a profile it does not know, whatever let one through.
-        for capacity in ({"profile": "workers-unlimited"}, {}):
-            unknown = {**receipt, "release": {"capacity": capacity}}
-            with patch.object(update, "verify_candidate", return_value=unknown):
-                with self.assertRaisesRegex(
-                    ValueError, "Direct catalog publish and refresh are retired"
-                ):
-                    update.publish_update(run, runner=self.runner)
-            self.assertEqual(self.calls, [])
         # A receipt cannot name the Pages profile over the Worker's review, or the reverse.
         original = read_json(run / "ready.json")["release"]["capacity"]
         for changed in (
@@ -485,18 +474,18 @@ class CatalogUpdateTests(unittest.TestCase):
         update.verify_candidate(explicit)
         self.assertTrue((retained / "publication.json").exists())
 
-    def test_publish_rejects_unbound_live_historical_manifest(self):
+    def test_retired_publish_does_not_fetch_live_historical_manifest(self):
         run = self.prepare()
-        preceding = self.root / "preceding-public"
-        update.build_public_release(self.browser, preceding)
-        self.calls, self.actor, self.deployed = [], "arussin", False
+        fetch = Mock(side_effect=AssertionError("Retired publisher fetched a manifest"))
+        self.runner = Mock(side_effect=AssertionError("Retired publisher ran a command"))
         with self.assertRaisesRegex(ValueError, "Direct catalog publish and refresh are retired"):
             update.publish_update(
                 run,
                 runner=self.runner,
-                fetch_manifest=lambda _: (preceding / "manifest.json").read_bytes(),
+                fetch_manifest=fetch,
             )
-        self.assertFalse(self.deployed)
+        fetch.assert_not_called()
+        self.runner.assert_not_called()
         self.assertFalse((run / "publish-attempt.json").exists())
 
     def test_cli_passes_explicit_preceding_public_input(self):
@@ -599,24 +588,6 @@ class CatalogUpdateTests(unittest.TestCase):
         with update.writer_lock(self.store):
             with self.assertRaisesRegex(ValueError, "running or was interrupted"):
                 self.prepare()
-
-    def runner(self, args, **kwargs):
-        self.calls.append(args)
-        joined = " ".join(args)
-        if "api user" in joined:
-            return self.actor
-        if "branch --show-current" in joined:
-            return "main"
-        if "status --porcelain" in joined:
-            return ""
-        if "rev-parse HEAD" in joined or "/branches/main" in joined:
-            return "f" * 40
-        if "project list" in joined:
-            return json.dumps([{"Project Name": "maimai-party", "Git Provider": "No"}])
-        if "pages deploy" in joined:
-            self.deployed = True
-            return "Deployment complete https://123abc.maimai-party.pages.dev"
-        raise AssertionError(args)
 
     def test_retired_publish_and_refresh_have_no_side_effects(self):
         run = self.prepare()

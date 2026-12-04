@@ -1,10 +1,12 @@
 # Sustainable catalog source waterfall
 
 The owner update pipeline runs this policy on every online registry preparation.
-`python -m scripts.update_catalog refresh --store output/registry-updates`
-continues from the last verified publication and retains its accepted registry.
-Use `prepare` with explicit inputs for the initial migration or a reviewed source
-change. Publication remains a separate owner action after checks and review.
+Use `python -m scripts.update_catalog prepare` in a store without `latest.json`,
+with explicit `--previous-browser PREVIOUS_RUN/browser`,
+`--previous-public PREVIOUS_RELEASE/public`, `--package ACCEPTED_PACKAGE` and
+`--registry PREVIOUS_RUN/registry` to retain the accepted registry. Direct publish
+and refresh are retired. Assemble the candidate with `prepare_data_release.py`,
+then use `release_driver.py` for publication after checks and review.
 
 ## Metadata
 

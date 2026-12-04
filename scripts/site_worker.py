@@ -182,7 +182,7 @@ def validate_worker_only_hosting(
 def bound_inventory(base: Path, preparation: dict, state: dict, deployment: dict) -> dict:
     """Trust the recorded inventory, bound by all three records; do not rehash public/."""
     from maimai_intelligence.release_composition import inventory_from_records
-    from scripts.prepare_interface_release import checked
+    from scripts.release_files import checked
 
     path = checked(base / "inventory.json.gz")
     require(path.is_file(), "The live release folder has no inventory.json.gz")
@@ -212,7 +212,7 @@ def bound_inventory(base: Path, preparation: dict, state: dict, deployment: dict
 
 
 def production_base(base: Path, preparation: dict, state: dict) -> str:
-    from scripts.prepare_interface_release import is_staging_site
+    from scripts.release_files import is_staging_site
 
     require(
         isinstance(preparation, dict) and isinstance(state, dict), "Base records must be objects"
@@ -241,7 +241,7 @@ def production_base(base: Path, preparation: dict, state: dict) -> str:
 
 def worker_base(base: Path, worker: dict[str, Any]) -> tuple[dict, dict]:
     """The existing deployment schema binds the inventory through its command receipt."""
-    from scripts.prepare_interface_release import raw_file
+    from scripts.release_files import raw_file
 
     def record(name: str) -> tuple[dict, str]:
         # Release receipts can exceed the small account observation's 1 MiB bound.
@@ -305,7 +305,7 @@ def worker_identity(preparation: dict, worker: dict) -> None:
 def transition_acceptance(
     path: Path, base: Path, worker: dict[str, Any], preparation: dict, at: datetime
 ) -> str:
-    from scripts.prepare_interface_release import checked
+    from scripts.release_files import checked
 
     value, digest = read_once(path, closed=True)
     require(
@@ -637,7 +637,7 @@ def bootstrap(
 ) -> dict[str, Any]:
     """Write the placeholder, its configuration and a record of both; return the record."""
     # The release tools' own path rule: an ordinary local path, no links on the way.
-    from scripts.prepare_interface_release import checked
+    from scripts.release_files import checked
 
     require(valid_name(name), "Invalid Worker name")
     require(valid_compatibility_date(compatibility_date), "Invalid Worker compatibility date")

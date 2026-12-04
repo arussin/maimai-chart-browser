@@ -4025,15 +4025,19 @@ class WorkerOnlyPreparation(unittest.TestCase):
         ]
         original_lstat = Path.lstat
         for target in targets:
+            # Preparation resolves the run folder, so on a machine whose temporary
+            # folder has a short (8.3) name the same file arrives under another
+            # spelling: compare the files, not the spellings.
+            real = os.path.realpath(target)
             with (
                 self.subTest(target=target.name),
                 patch.object(
                     Path,
                     "lstat",
                     autospec=True,
-                    side_effect=lambda path, target=target: (
+                    side_effect=lambda path, wanted=real: (
                         SimpleNamespace(st_mode=stat.S_IFLNK)
-                        if path == target
+                        if os.path.realpath(path) == wanted
                         else original_lstat(path)
                     ),
                 ),

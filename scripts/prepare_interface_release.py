@@ -37,14 +37,21 @@ import hashlib
 import json
 import os
 import shutil
-import stat
 import subprocess
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import UTC, datetime
 from pathlib import Path
 
-MAX_FILE = 25 * 1024**2
+from scripts.release_files import MAX_FILE as MAX_FILE
+from scripts.release_files import STAGING_BROWSER_RECEIPT as STAGING_BROWSER_RECEIPT
+from scripts.release_files import STAGING_SITE_SCHEMA as STAGING_SITE_SCHEMA
+from scripts.release_files import checked as checked
+from scripts.release_files import is_staging_site as is_staging_site
+from scripts.release_files import raw_file as raw_file
+from scripts.release_files import read as read
+from scripts.release_files import require as require
+
 PAID_FILES = 100_000
 DEFAULT_FILES = 20_000
 WORKER_CONFIGURATION_FILES = 2
@@ -74,10 +81,6 @@ IMMUTABLE = (*DATA, "browser/", "browser-resources/")
 # _redirects is guarded separately: its hand-kept lines are preserved by release_redirects,
 # and any change to the file needs --allow-redirects-change.
 PRESERVED = ("manifest.json", "permalinks.json", "robots.txt")
-# What marks a staging site (``prepare_staging_site.py``): the staging browser build's
-# own receipt in its planner input, and the schema of its record.
-STAGING_BROWSER_RECEIPT = "staging-build.json"
-STAGING_SITE_SCHEMA = "maimai-staging-site-1"
 BRAND_INPUTS = ("favicon.ico", "og-image.png")
 SHELL_INPUTS = (
     "challenge-review.html",
@@ -106,11 +109,6 @@ GIT = "git"
 SOURCE = Path()
 
 
-def require(value, message):
-    if not value:
-        raise ValueError(message)
-
-
 def now():
     return datetime.now(UTC)
 
@@ -127,30 +125,6 @@ def fingerprint(raw):
     return {"bytes": len(raw), "sha256": sha(raw)}
 
 
-_PLAIN_DIRECTORIES: set[str] = set()
-
-
-def checked(path):
-    path = Path(os.path.abspath(path))
-    require(not str(path).startswith("\\\\"), "Use an ordinary local path")
-    for part in (path, *path.parents):
-        key = str(part)
-        # A directory already seen to be an ordinary directory in this run is not
-        # re-examined for every file beneath it. Files are always examined.
-        if key in _PLAIN_DIRECTORIES:
-            break
-        if not part.exists() and not part.is_symlink():
-            continue
-        info = part.lstat()
-        require(
-            not stat.S_ISLNK(info.st_mode) and not getattr(info, "st_reparse_tag", 0) & 0x20000000,
-            "Filesystem redirects are not permitted: " + str(part),
-        )
-        if stat.S_ISDIR(info.st_mode):
-            _PLAIN_DIRECTORIES.add(key)
-    return path.resolve()
-
-
 def relative(name):
     require(
         isinstance(name, str) and bool(name) and not any(c in name for c in '\\:%?#*"<>|'),
@@ -161,19 +135,6 @@ def relative(name):
         "Invalid artifact path",
     )
     return name
-
-
-def raw_file(path, limit=MAX_FILE):
-    path = checked(path)
-    require(path.is_file(), "Expected a regular file: " + str(path))
-    with path.open("rb") as stream:
-        raw = stream.read(limit + 1)
-    require(len(raw) <= limit, "Input exceeds its read limit: " + str(path))
-    return raw
-
-
-def read(path, limit=MAX_FILE):
-    return json.loads(raw_file(path, limit).decode("utf-8-sig"))
 
 
 def save(path, value):
@@ -231,19 +192,6 @@ def bind_source(expected_commit):
             index.removeprefix("i/") == working.removeprefix("w/"),
             "Working copy line endings differ from the committed bytes: " + name,
         )
-
-
-def is_staging_site(base):
-    """Whether a release folder is a staging site. Either mark is enough, so a folder
-    that has lost one of them is still known for what it is."""
-    marker = base / "planner-input" / STAGING_BROWSER_RECEIPT
-    if marker.exists() or marker.is_symlink():
-        return True
-    record = base / "preparation.json"
-    if not record.exists() and not record.is_symlink():
-        return False
-    value = read(record)
-    return isinstance(value, dict) and value.get("schema") == STAGING_SITE_SCHEMA
 
 
 def baseline(base, *, staging=False):

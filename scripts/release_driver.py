@@ -423,7 +423,7 @@ def prepare(spec_path):
     if spec.get("release_mode") == "worker-only":
         from scripts import worker_release
 
-        worker_release.preparation(release, spec, receipt)
+        worker_release.preparation(sys.modules[__name__], release, spec, receipt)
     tool.require(receipt["inventory_sha256"] == inventory_sha, "Preparation inventory mismatch")
     if worker_hosting is not None:
         # The prepare tool read the same file for its own part, and keeps the whole of it.
@@ -553,9 +553,13 @@ def load(release):
             from scripts import worker_release
 
             worker_release.preparation(
-                release, state["spec"], tool.read(release / "preparation.json"), retained=True
+                sys.modules[__name__],
+                release,
+                state["spec"],
+                tool.read(release / "preparation.json"),
+                retained=True,
             )
-            worker_release.capacity_binding(release, state)
+            worker_release.capacity_binding(sys.modules[__name__], release, state)
         # The section still agrees with what the account showed when the release was
         # prepared, as the preparation receipt keeps it. Its age is not judged here: the
         # production stages read the account again.
@@ -887,7 +891,7 @@ def production_gate(release, state):
     if worker_only(state):
         from scripts import worker_release
 
-        return worker_release.production_gate(release, state)
+        return worker_release.production_gate(sys.modules[__name__], release, state)
     preview = preview_record(release, state)
     version = worker_version_record(release, state) if "worker" in state["spec"] else None
     gate = tool.read(release / "production-gate.json")
@@ -1060,7 +1064,7 @@ def worker_deployment_record(release, state, value=None):
     if worker_only(state):
         from scripts import worker_release
 
-        return worker_release.deployment(release, state, value)
+        return worker_release.deployment(sys.modules[__name__], release, state, value)
     worker = state["spec"]["worker"]
     pages = pages_deployment(release, state)
     version = worker_version_record(release, state)
@@ -1096,7 +1100,7 @@ def stage_argv(release, state, stage):
     if worker_only(state):
         from scripts import worker_release
 
-        return worker_release.stage_argv(release, state, stage)
+        return worker_release.stage_argv(sys.modules[__name__], release, state, stage)
     worker = "worker" in state["spec"]
     tool.require(stage in PAGES_STAGES or worker, "This release has no Worker section")
     if stage == "worker-deploy":
@@ -1136,7 +1140,9 @@ def command(release, stage, approval=None, hosting=None):
     if worker_only(state):
         from scripts import worker_release
 
-        return worker_release.command(release, state, stage, approval, hosting)
+        return worker_release.command(
+            sys.modules[__name__], release, state, stage, approval, hosting
+        )
     tool.require(hosting is None, "Only Worker-only recovery command generation takes --hosting")
     tool.require(
         approval is None or stage != "worker-deploy",
@@ -1196,7 +1202,9 @@ def runnable(release, stage, hosting=None, at=None):
     if worker_only(state):
         from scripts import worker_release
 
-        return worker_release.runnable(release, state, stage, hosting, at or clock())
+        return worker_release.runnable(
+            sys.modules[__name__], release, state, stage, hosting, at or clock()
+        )
     tool.require(
         "worker" in state["spec"],
         "Only a release with a worker section runs its commands through the recorder",
@@ -1312,6 +1320,7 @@ def record(
         from scripts import worker_release
 
         return worker_release.record(
+            sys.modules[__name__],
             release,
             state,
             stage,
@@ -1421,7 +1430,7 @@ def retain(release, target, root):
     else:
         from scripts import worker_release
 
-        worker_release.retained_chain(release, state)
+        worker_release.retained_chain(sys.modules[__name__], release, state)
     worker_sha = worker_deployment(release, state)
     target, root = tool.checked(target), tool.checked(root)
     tool.require(
@@ -1431,10 +1440,10 @@ def retain(release, target, root):
     retention_path = release / "retention.json"
     previous_retention = {}
     if worker_only(state):
-        retained = worker_release.retentions(release, state)
+        retained = worker_release.retentions(sys.modules[__name__], release, state)
         if retained is not None:
             tool.require(
-                worker_release.latest_action_sha(release, state)
+                worker_release.latest_action_sha(sys.modules[__name__], release, state)
                 != retained["latest_action_sha256"],
                 "Retention requires a new recorded recovery action",
             )
@@ -1514,7 +1523,7 @@ def status(release):
     if worker_only(state):
         from scripts import worker_release
 
-        return worker_release.status(release, state)
+        return worker_release.status(sys.modules[__name__], release, state)
     done = ["prepare"]
     labels = {
         "preview": ("preview upload and checks", "preview upload and checks", preview_record),

@@ -57,9 +57,9 @@ def main():
         from scripts import worker_release
 
         release_folder, state, _, _ = driver.load(Path(release))
-        worker_release.retained_chain(release_folder, state)
-        worker_release.retentions(release_folder, state)
-        facts = worker_release.deployment(release_folder, state)
+        worker_release.retained_chain(driver, release_folder, state)
+        worker_release.retentions(driver, release_folder, state)
+        facts = worker_release.deployment(driver, release_folder, state)
     deployment = "worker-deployment.json" if facts else "deployment.json"
     for required in ("public", "inventory.json.gz", "preparation.json", deployment):
         if not os.path.exists(os.path.join(release, required)):
@@ -121,7 +121,7 @@ def main():
                         "environment": "production",
                         "release_facts": facts,
                         "latest_action_sha256": worker_release.latest_action_sha(
-                            release_folder, state
+                            driver, release_folder, state
                         ),
                         "worker_deployment_sha256": driver.digest(Path(release) / deployment),
                     }
