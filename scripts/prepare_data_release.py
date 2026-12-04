@@ -124,7 +124,7 @@ def prepare(args):
     )
     require(release.parent.is_dir(), "Release parent folder is missing")
     tool.bind_source(args.expected_commit)
-    hosting = tool.hosting_check(args.hosting_check, args.base_deployment)
+    hosting, worker_context = tool.preparation_hosting(args, base)
     prior, prior_inventory_sha, base_manifest, base_analytics = tool.baseline(base)
     web_analytics_token = tool.analytics_choice(args, base, base_analytics)
     live = tool.observed_manifest(args, hosting)
@@ -135,6 +135,23 @@ def prepare(args):
 
     # The candidate: ready, built on the live catalog, from exactly this source, bytes as recorded.
     ready = read(run / "ready.json", 64 * 1024**2)
+    if worker_context is not None:
+        from maimai_intelligence.publication_capacity import read_capacity_review
+
+        capacity = ready.get("release", {}).get("capacity", {})
+        require(
+            capacity.get("profile") == "workers-paid-100000",
+            "Worker-only catalog requires workers-paid-100000 capacity",
+        )
+        reviewed = read_capacity_review(
+            run / "capacity" / "review.json", capacity.get("review_sha256")
+        )
+        require(
+            reviewed.receipt() == capacity
+            and capacity.get("account_id") == worker_context["worker"]["account_id"]
+            and capacity.get("worker") == worker_context["worker"]["name"],
+            "Candidate capacity review differs or names another account or Worker",
+        )
     require(
         ready.get("status") == "ready" and read(run / "state.json") == {"status": "ready"},
         "Candidate is not ready",
@@ -342,7 +359,7 @@ def prepare(args):
         "catalog_version": version,
         "base_catalog_version": base_manifest["default"],
         "base_release": str(base),
-        "base_deployment": args.base_deployment,
+        "base_deployment": getattr(args, "base_deployment", None),
         "base_inventory_sha256": prior_inventory_sha,
         "base_manifest_sha256": sha(live),
         "live_manifest_matched_base": getattr(args, "observed_manifest", None) is None,
@@ -384,6 +401,7 @@ def prepare(args):
         "planner_input": planner_receipt,
         "remaining_gates": ["preview upload and checks", "Adam's approval before production"],
     }
+    tool.worker_only_receipt(receipt, worker_context)
     save(release / "preparation.json", receipt)
     shown = {
         key: receipt[key]
@@ -418,7 +436,7 @@ def main():
         "--base-release", type=Path, required=True, help="Live release folder (public, inventory)"
     )
     parser.add_argument(
-        "--base-deployment", required=True, help="Pages deployment id that is in production now"
+        "--base-deployment", help="Pages deployment id that is in production now (both-hosts only)"
     )
     parser.add_argument("--release", type=Path, required=True, help="Fresh folder for this release")
     parser.add_argument("--hosting-check", type=Path, required=True)
@@ -427,8 +445,9 @@ def main():
     )
     parser.add_argument("--export-artwork-source", type=Path, required=True)
     tool.analytics_arguments(parser)
+    tool.preparation_arguments(parser)
     parser.add_argument("--git", default="git")
-    args = parser.parse_args()
+    args = tool.parse_preparation_arguments(parser)
     tool.GIT, tool.SOURCE = args.git, checked(args.source)
     prepare(args)
 

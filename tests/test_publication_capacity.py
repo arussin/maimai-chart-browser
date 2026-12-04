@@ -42,6 +42,75 @@ def capacity_fixture(directory, *, verified_at=None, worker=False):
     return path, hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+class GeneratedWorkerCapacity(unittest.TestCase):
+    def test_both_hosting_forms_and_historical_base_modes_round_trip(self):
+        from types import SimpleNamespace
+
+        from scripts import prepare_interface_release as tool
+        from tests.test_release_tools import Acceptance
+        from tests.test_site_worker import worker_only_check
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixture = SimpleNamespace(base=root, WORKER_VERSION=Acceptance.WORKER_VERSION)
+            for schema in (2, 3):
+                for mode in ("both-hosts", "worker-only"):
+                    live = Acceptance.worker_live(fixture, f"live-{schema}-{mode}")
+                    if mode == "worker-only":
+                        # Keep today's driver/deployment schemas, and rebind their hashes.
+                        prepared = tool.read(live / "preparation.json")
+                        prepared.update(
+                            schema="maimai-data-release-2",
+                            release_mode=mode,
+                            environment="production",
+                        )
+                        (live / "preparation.json").write_bytes(tool.encoded(prepared))
+                        prepared_sha = tool.sha((live / "preparation.json").read_bytes())
+                        state = tool.read(live / "driver.json")
+                        state["preparation_sha256"] = prepared_sha
+                        (live / "driver.json").write_bytes(tool.encoded(state))
+                        driver_sha = tool.sha((live / "driver.json").read_bytes())
+                        for name in ("worker-version.json", "worker-deployment.json"):
+                            value = tool.read(live / name)
+                            value["preparation_sha256"] = prepared_sha
+                            value["receipt"]["bound"].update(
+                                {"driver.json": driver_sha, "preparation_sha256": prepared_sha}
+                            )
+                            if name == "worker-deployment.json":
+                                upload_sha = tool.sha((live / "worker-version.json").read_bytes())
+                                value["worker_version_sha256"] = upload_sha
+                                value["receipt"]["bound"]["worker-version.json"] = upload_sha
+                            (live / name).write_bytes(tool.encoded(value))
+                    if schema == 2:
+                        hosting = Acceptance.worker_hosting(fixture, f"hosting-{mode}.json")
+                    else:
+                        hosting = root / f"hosting-3-{mode}.json"
+                        hosting.write_bytes(
+                            tool.encoded(worker_only_check(tool.now(), fixture.WORKER_VERSION))
+                        )
+                    output = root / f"review-{schema}-{mode}"
+                    written = Acceptance.capacity_review(fixture, hosting, live, output, "--worker")
+                    verified = read_capacity_review(written["review"], written["sha256"])
+                    self.assertEqual(verified.profile, WORKERS_PAID)
+                    self.assertEqual(verified.account_id, "0" * 31 + "1")
+                    self.assertEqual(verified.project, "maimai-party-site")
+                    self.assertEqual(
+                        {p.name for p in output.iterdir()},
+                        {"review.json", "entitlement.json", "upload.json", "cost.json"},
+                    )
+                    # No public/ tree exists: evidence uses only the hash-bound inventory.
+                    self.assertFalse((live / "public").exists())
+                    with self.assertRaises(ValueError):
+                        read_capacity_review(
+                            written["review"],
+                            written["sha256"],
+                            now=tool.now() + timedelta(hours=25),
+                        )
+                    (output / "entitlement.json").write_bytes(b"tampered")
+                    with self.assertRaisesRegex(ValueError, "integrity"):
+                        read_capacity_review(written["review"], written["sha256"])
+
+
 class PublicationCapacityTests(unittest.TestCase):
     """Every test runs for the Pages review here and for the Worker's in the subclass."""
 

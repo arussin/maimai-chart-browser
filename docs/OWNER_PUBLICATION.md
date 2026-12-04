@@ -738,9 +738,135 @@ name and price as carried from the owner's records. `update_catalog publish`
 uploads to Pages only and refuses a candidate prepared under the Worker's
 review; such a candidate is assembled with `scripts/prepare_data_release.py`
 and published through the release driver, as production catalog releases are.
-The two prepare tools still read the Pages part of the hosting check, so the
-Worker's review alone does not yet let a release be prepared once the zone has
-left its paid plan.
+The two prepare tools also have the offline Worker-only preparation contract
+below. Publishing to the Worker alone is **not possible yet**: pull request 2
+must build the driver stages, approvals, recording, rollback and retention.
+The driver refuses every mode except omitted or explicit `both-hosts` before
+writing anything. A Worker-only preparation is verified input for that later
+work, not a release ready to publish.
+
+### Worker-only preparation contract (execution not built)
+
+Mode and environment are validated centrally in `scripts/site_worker.py`.
+Historical records and omitted preparation options default to `both-hosts`
+and `production`; omission never selects Worker-only. New Worker-only records
+must carry both fields explicitly. Only these production combinations are permitted:
+
+| Environment | Host / zone name | Worker | Observed zone plan | Release mode |
+| --- | --- | --- | --- | --- |
+| `production` | `maimai.party` | `maimai-party-site` | `Pro Website` | `both-hosts` |
+| `production` | `maimai.party` | `maimai-party-site` | `Free Website` | `worker-only` |
+
+Unknown, missing or contradictory plan evidence stops preparation. A failed
+Pages operation never selects another mode. `staging-rehearsal`,
+`staging.maimai.party`, and `maimai-party-site-staging` are refused here;
+the staging adapter and any staging allowances belong to pull request 3.
+
+Both-hosts keeps `maimai-hosting-check-1` / `maimai-hosting-check-2` and
+`maimai-interface-release-1` / `maimai-data-release-1`, with no new receipt
+fields. The Pages check still requires `project: maimai-party`,
+`source: direct-upload`, `zone_plan: Pro Website`,
+`pages_wrangler_major_version: "4"`, and `production_deployment` equal to
+`base_deployment`. Schema 2 additionally carries the existing Worker reading.
+Neither the Pages preparation validator nor the Pages capacity writer accepts
+schema 3. Historical records remain readable and are never rewritten.
+
+`maimai-hosting-check-3` is Worker-only and takes exactly these fields:
+
+- `schema`, `observed_at`, `environment`, `release_mode`;
+- `account_id`, `zone_id`, `zone_name`, `zone_plan`, `host`;
+- `capacity_profile` (exactly `workers-paid-100000`);
+- `worker`, containing exactly `name`, `deployed`, `deployed_at`, `routes`;
+- `live_manifest_sha256`.
+
+All times have explicit UTC offsets. `observed_at` is at most one hour old and
+not in the future; `deployed_at` cannot be later than the observation. Use the
+earliest observation time when combining readings. The account and zone must
+match the preparation target. The Worker must show exactly one `version_id`
+at `percentage: 100`, equal to the base version, and the exact
+`maimai.party/*` route. Scheme-specific, partial, differently cased or wildcard
+routes reaching that host are refused. A custom domain is not route evidence.
+
+This is a validator of a supplied observation, not an authenticated account
+reader. Schema 3 is self-contained: there are no raw-response evidence files
+and no `uploader` block. The plan name in the check is only as good as the
+reading it was copied from. The existing driver hashes the reviewed Node and
+Wrangler files; the supported pin and uploader checks are unchanged. A flag
+alone is not evidence of the effective zone plan.
+
+Direct preparation accepts `--release-mode worker-only --environment production`,
+`--worker TARGET.json` and `--transition-acceptance ACCEPTANCE.json`.
+The target JSON takes exactly `name`, `account_id`, `zone_id`, `base_version`.
+`--observed-manifest` is mandatory and its saved bytes must both match
+`live_manifest_sha256` and equal the retained base's manifest. There is no
+network fallback. `--base-deployment` and a supplied `preview_branch` are
+refused in Worker-only mode; both-hosts still requires `--base-deployment`.
+The analytics token inherits, rotates or is explicitly disabled in either mode
+using the existing options.
+
+The base must have `preparation.json`, `driver.json`, `inventory.json.gz` and
+`worker-deployment.json`. The Worker deployment schema remains
+`maimai-worker-deployment-1` and the driver schema remains
+`maimai-release-driver-1`. Its Worker, version, successful command receipt's
+account, preparation hash and driver hash must agree. Existing deployment
+records bind the decompressed inventory SHA-256 through their command receipt's
+`bound.inventory_sha256`; this must equal the preparation, driver and actual
+inventory hash, and its count must equal `preparation.files`. Preparation also
+verifies every base public file. A staging base is never production evidence.
+
+The transition acceptance is the closed `maimai-worker-only-transition-1` object:
+
+- `schema`, `environment` (`production`), `account_id`, `worker`;
+- `approved_by` (exactly `Adam`), `approved_at` (aware, not future),
+  `approval_source` (nonempty text identifying his actual approval);
+- `final_both_hosts_driver_sha256` (hash of `driver.json`),
+  `final_both_hosts_inventory_sha256` (hash of the compressed `inventory.json.gz`),
+  `final_both_hosts_worker_version`;
+- `rollback_uses_worker_versions` (exactly `true`),
+  `effective_zone_plan` (exactly `Free Website`).
+
+For a both-hosts base, all three final-release bindings must match that base.
+For an already Worker-only production base, its recorded
+`transition_acceptance_sha256` must equal the supplied acceptance's hash.
+The effective condition is an observed Free zone, not a calendar date or a
+requested billing change. Another both-hosts release requires a new acceptance
+naming that final release. These tools validate the record; they do not acquire
+or manufacture Adam's approval.
+
+Worker-only preparation writes `maimai-interface-release-2` or
+`maimai-data-release-2`. These replace `base_deployment` with `base_version`,
+add `release_mode`, `environment`, `worker`, and `transition_acceptance_sha256`,
+and replace `remaining_gates` with the unbuilt driver stages, Worker version
+upload/checks, approval, Worker deployment/checks and Worker-only retention.
+No driver, command, deployment, approval or retention schema is added here.
+
+An interface preparation needs no separate capacity review: the verified base
+deployed on the Worker must contain more than 20,000 files after conservatively
+subtracting two configuration files. That demonstrates acceptance of that
+particular release; it does not prove a 100,000-file ceiling or a current paid
+subscription. A catalog preparation must verify the run's staged
+`capacity/review.json` and its three evidence files against the reviewed hash,
+the full `ready.release.capacity` receipt, the same account and the same Worker.
+It must use `workers-paid-100000`, and its 24-hour expiry still applies.
+
+`write_capacity_review.py --worker` accepts schema 2 or production schema 3,
+with either historical preparation mode and today's driver/deployment schemas.
+It checks `inventory.json.gz` itself, its recorded hashes and count; it trusts
+that bound inventory and does not rehash `public/`. Staging Workers and staging
+receipts are refused. The resulting `workers-capacity-review-1`, `entitlement.json`,
+`upload.json` and `cost.json` contracts and bytes are unchanged for the same
+valid schema-2 inputs. The conservative subtraction, one-hour hosting freshness,
+24-hour review expiry and carried price/plan labels remain unchanged.
+
+In both modes all inventory entries count toward 100,000, each file is at most
+`25 * 1024**2` bytes, every previous path survives, and immutable paths keep
+their bytes. `require_publishable()` still rejects dependency folders,
+disallowed dotfiles and top-level Pages code/configuration; the existing
+top-level `.well-known` exception is unchanged. The library's unreviewed
+20,000-file default remains. Execution, approval recording, rollback and
+retention for Worker-only releases are **not built**; pull request 2 must
+provide them before publication is possible. Multi-base rollback recovery and
+case-set hash binding are outside this contract.
 
 Pass the returned review to `plan_release_composition` as capacity, together
 with an explicit aware `capacity_checked_at` from the caller's clock. Pass that

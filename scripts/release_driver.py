@@ -198,6 +198,11 @@ def validate_worker(worker, base_release=None):
 
 
 def validate_spec(spec):
+    tool.require(
+        spec.get("release_mode", "both-hosts") == "both-hosts",
+        "Worker-only stages are not built (pull request 2); only both-hosts is supported",
+    )
+    spec = {key: value for key, value in spec.items() if key != "release_mode"}
     common = {
         "kind",
         "source",

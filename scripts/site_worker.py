@@ -20,6 +20,7 @@ Worker's routes to what its file says, which is none. Releases use ``versions up
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 import re
@@ -29,6 +30,40 @@ from pathlib import Path
 from typing import Any
 
 HOSTING_SCHEMA = "maimai-hosting-check-2"
+WORKER_ONLY_SCHEMA = "maimai-hosting-check-3"
+TRANSITION_SCHEMA = "maimai-worker-only-transition-1"
+PRODUCTION_MODES = (
+    ("production", "maimai.party", "maimai-party-site", "Pro Website", "both-hosts"),
+    ("production", "maimai.party", "maimai-party-site", "Free Website", "worker-only"),
+)
+WORKER_ONLY_FIELDS = {
+    "schema",
+    "observed_at",
+    "environment",
+    "release_mode",
+    "account_id",
+    "zone_id",
+    "zone_name",
+    "zone_plan",
+    "host",
+    "capacity_profile",
+    "worker",
+    "live_manifest_sha256",
+}
+TRANSITION_FIELDS = {
+    "schema",
+    "environment",
+    "account_id",
+    "worker",
+    "approved_by",
+    "approved_at",
+    "approval_source",
+    "final_both_hosts_driver_sha256",
+    "final_both_hosts_inventory_sha256",
+    "final_both_hosts_worker_version",
+    "rollback_uses_worker_versions",
+    "effective_zone_plan",
+}
 ABSENCE_SCHEMA = "maimai-worker-absence-1"
 BOOTSTRAP_SCHEMA = "maimai-site-worker-bootstrap-1"
 WORKER_FIELDS = ("name", "deployed", "deployed_at", "routes")
@@ -52,6 +87,201 @@ def now() -> datetime:
 def require(condition: object, message: str) -> None:
     if not condition:
         raise ValueError(message)
+
+
+def release_context(value: dict[str, Any]) -> tuple[str, str]:
+    """Omitted fields mean historical production/both-hosts, never Worker-only."""
+    require(isinstance(value, dict), "Release context must be an object")
+    mode = value.get("release_mode", "both-hosts")
+    environment = value.get("environment", "production")
+    require(
+        (environment, mode) in tuple((row[0], row[4]) for row in PRODUCTION_MODES),
+        "Only production both-hosts or worker-only preparation is built",
+    )
+    return mode, environment
+
+
+def valid_digest(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def valid_version(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", value) is not None
+    )
+
+
+def worker_only_hosting(path: Path, worker: dict[str, Any], at: datetime) -> dict[str, Any]:
+    """Validate a supplied production observation, without acquiring account evidence."""
+    check, digest = read_once(path, closed=True)
+    require(
+        isinstance(worker, dict)
+        and set(worker) == {"name", "account_id", "zone_id", "base_version"}
+        and valid_account(worker["account_id"])
+        and valid_account(worker["zone_id"])
+        and valid_version(worker["base_version"]),
+        "Worker-only input takes name, account_id, zone_id and base_version",
+    )
+    require(
+        isinstance(check, dict)
+        and set(check) == WORKER_ONLY_FIELDS
+        and check["schema"] == WORKER_ONLY_SCHEMA,
+        "Unexpected Worker-only hosting check fields or schema",
+    )
+    mode, environment = release_context(check)
+    require(
+        mode == "worker-only"
+        and (environment, check["host"], worker["name"], check["zone_plan"], mode)
+        in PRODUCTION_MODES
+        and check["zone_name"] == check["host"]
+        and check["zone_id"] == worker["zone_id"]
+        and check["capacity_profile"] == "workers-paid-100000"
+        and valid_digest(check["live_manifest_sha256"]),
+        "Worker-only hosting mode, plan, zone, target or manifest binding differs",
+    )
+    checked_observation(
+        {"sha256": digest, **{key: check[key] for key in OBSERVATION_FIELDS if key != "sha256"}},
+        {**worker, "serves_production": True},
+        check["host"],
+        at,
+        (worker["base_version"],),
+        MAX_CHECK_AGE,
+    )
+    return check
+
+
+def bound_inventory(base: Path, preparation: dict, state: dict, deployment: dict) -> dict:
+    """Trust the recorded inventory, bound by all three records; do not rehash public/."""
+    from maimai_intelligence.release_composition import inventory_from_records
+
+    path = base / "inventory.json.gz"
+    require(path.is_file(), "The live release folder has no inventory.json.gz")
+    with gzip.open(path, "rb") as stream:
+        raw = stream.read(16 * 1024**2 + 1)
+    require(len(raw) <= 16 * 1024**2, "Recorded inventory is too large")
+    rows = json.loads(raw)
+    require(isinstance(rows, dict), "Recorded inventory must be an object")
+    inventory_from_records(rows)
+    digest = hashlib.sha256(raw).hexdigest()
+    receipt = deployment.get("receipt", {})
+    bound = receipt.get("bound", {}) if isinstance(receipt, dict) else {}
+    require(
+        isinstance(bound, dict)
+        and preparation.get("inventory_sha256")
+        == state.get("inventory_sha256")
+        == bound.get("inventory_sha256")
+        == digest
+        and type(preparation.get("files")) is int
+        and preparation["files"] == len(rows),
+        "The live release inventory hash and count do not agree with its records",
+    )
+    return rows
+
+
+def production_base(base: Path, preparation: dict, state: dict) -> str:
+    from scripts.prepare_interface_release import is_staging_site
+
+    require(
+        isinstance(preparation, dict) and isinstance(state, dict), "Base records must be objects"
+    )
+    mode, _ = release_context(preparation)
+    require(
+        mode == "both-hosts" or preparation.get("environment") == "production",
+        "A Worker-only base must explicitly record its production environment",
+    )
+    require(
+        not is_staging_site(base) and release_context(state.get("spec", {}))[1] == "production",
+        "A staging site cannot supply production Worker evidence",
+    )
+    schemas = (
+        ("maimai-interface-release-1", "maimai-data-release-1")
+        if mode == "both-hosts"
+        else ("maimai-interface-release-2", "maimai-data-release-2")
+    )
+    require(preparation.get("schema") in schemas, "Base preparation schema and mode disagree")
+    return mode
+
+
+def worker_base(base: Path, worker: dict[str, Any]) -> tuple[dict, dict]:
+    """The existing deployment schema binds the inventory through its command receipt."""
+    from scripts.prepare_interface_release import raw_file
+
+    def record(name: str) -> tuple[dict, str]:
+        # Release receipts can exceed the small account observation's 1 MiB bound.
+        raw = raw_file(base / name)
+        return json.loads(raw), hashlib.sha256(raw).hexdigest()
+
+    preparation, prepared_sha = record("preparation.json")
+    state, state_sha = record("driver.json")
+    deployment, _ = record("worker-deployment.json")
+    production_base(base, preparation, state)
+    require(isinstance(deployment, dict), "Base deployment must be an object")
+    section = state.get("spec", {}).get("worker", {})
+    receipt = deployment.get("receipt", {})
+    require(
+        isinstance(section, dict) and isinstance(receipt, dict), "Invalid base Worker or receipt"
+    )
+    bound = receipt.get("bound", {})
+    require(
+        isinstance(bound, dict)
+        and state.get("schema") == "maimai-release-driver-1"
+        and deployment.get("schema") == "maimai-worker-deployment-1"
+        and deployment.get("worker") == section.get("name") == worker["name"]
+        and deployment.get("version_id") == worker["base_version"]
+        and section.get("account_id") == receipt.get("account_id") == worker["account_id"]
+        and receipt.get("schema") == "maimai-release-command-receipt-2"
+        and receipt.get("stage") == "worker-deploy"
+        and receipt.get("outcome") == "completed"
+        and type(receipt.get("exit_code")) is int
+        and receipt["exit_code"] == 0
+        and bound.get("driver.json") == state_sha
+        and state.get("preparation_sha256")
+        == deployment.get("preparation_sha256")
+        == bound.get("preparation_sha256")
+        == prepared_sha,
+        "The base Worker deployment, account, version or preparation bindings disagree",
+    )
+    rows = bound_inventory(base, preparation, state, deployment)
+    return preparation, rows
+
+
+def transition_acceptance(
+    path: Path, base: Path, worker: dict[str, Any], preparation: dict, at: datetime
+) -> str:
+    value, digest = read_once(path, closed=True)
+    require(
+        isinstance(value, dict)
+        and set(value) == TRANSITION_FIELDS
+        and value["schema"] == TRANSITION_SCHEMA
+        and value["environment"] == "production"
+        and value["account_id"] == worker["account_id"]
+        and value["worker"] == worker["name"]
+        and value["approved_by"] == "Adam"
+        and isinstance(value["approval_source"], str)
+        and bool(value["approval_source"].strip())
+        and value["rollback_uses_worker_versions"] is True
+        and value["effective_zone_plan"] == "Free Website"
+        and valid_digest(value["final_both_hosts_driver_sha256"])
+        and valid_digest(value["final_both_hosts_inventory_sha256"])
+        and valid_version(value["final_both_hosts_worker_version"]),
+        "Invalid Worker-only transition acceptance",
+    )
+    require(moment(value["approved_at"]) <= at, "Transition approval is in the future")
+    mode, _ = release_context(preparation)
+    if mode == "both-hosts":
+        require(
+            value["final_both_hosts_driver_sha256"] == sha256(base / "driver.json")
+            and value["final_both_hosts_inventory_sha256"] == sha256(base / "inventory.json.gz")
+            and value["final_both_hosts_worker_version"] == worker["base_version"],
+            "Transition acceptance does not name the final both-hosts base",
+        )
+    else:
+        require(
+            preparation.get("transition_acceptance_sha256") == digest,
+            "The Worker-only base carries another transition acceptance",
+        )
+    return digest
 
 
 def moment(value: object) -> datetime:
@@ -116,7 +346,7 @@ def sha256(path: Path) -> str:
     return value.hexdigest()
 
 
-def read_once(path: Path) -> tuple[Any, str]:
+def read_once(path: Path, *, closed: bool = False) -> tuple[Any, str]:
     """A small JSON file and its SHA-256, from one reading of its bytes, so the hash is of
     exactly what was judged."""
     path = Path(path)
@@ -124,7 +354,18 @@ def read_once(path: Path) -> tuple[Any, str]:
     with path.open("rb") as stream:
         raw = stream.read(1024**2 + 1)
     require(len(raw) <= 1024**2, "The file is too large to be a reading of the account")
-    return json.loads(raw.decode("utf-8-sig")), hashlib.sha256(raw).hexdigest()
+
+    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        value: dict[str, Any] = {}
+        for key, item in pairs:
+            require(key not in value, "Duplicate contract key: " + key)
+            value[key] = item
+        return value
+
+    return (
+        json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique if closed else None),
+        hashlib.sha256(raw).hexdigest(),
+    )
 
 
 def route_parts(pattern: str) -> tuple[str | None, str, str, str]:
