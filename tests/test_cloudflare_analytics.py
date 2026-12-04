@@ -49,9 +49,19 @@ class CloudflareAnalyticsTests(unittest.TestCase):
             + b"<!-- End Cloudflare Web Analytics --></body>",
             b'<body><script src="https://static.cloudflareinsights.com/BEACON.MIN.JS',
             b'<body><script src="https://static.cloudflareinsights.com/BEACON.MIN.JS"></script></body>',
+            # The form Pages itself inserts, a tag inside another element, and a tag
+            # that is not the last thing in the body.
+            b"<body><!-- Cloudflare Pages Analytics -->"
+            + tag
+            + b"<!-- Cloudflare Pages Analytics --></body>",
+            b"<body><div>" + tag + b"</div></body>",
+            b"<body>" + tag + b"<main></main></body>",
         ):
             with self.subTest(raw=raw), self.assertRaises(ValueError):
                 page_token(raw)
+        # The home page is never a kept page, whatever is said to have been regenerated.
+        with self.assertRaisesRegex(ValueError, "mismatch: index.html"):
+            verify_pages(["index.html"], lambda _: b"<body></body>", "0" * 32, regenerated=())
         for name in ("en/songs/index/index.html", "en/songs/invalid%20slug/index.html"):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "scope"):
                 verify_pages(

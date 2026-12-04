@@ -145,8 +145,18 @@ class RouteRecoveryTests(unittest.TestCase):
         ):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 self.prepare(self.mutate_document(b"</body>", bad + b"</body>"))
-        with self.assertRaisesRegex(ValueError, "placement"):
+        with self.assertRaisesRegex(ValueError, "placement|directly under body"):
             self.prepare(self.mutate_document(b"</head>", tag + b"</head>"))
+        # The recovery reader holds the release check's own boundary: the form Pages
+        # inserts, a tag that is not the last thing in the body, and another spelling of
+        # the closing tag are all refused.
+        for bad in (
+            b"<!-- Cloudflare Pages Analytics -->" + tag + b"<!-- Cloudflare Pages Analytics -->",
+            tag + b"<p></p>",
+            tag.replace(b"</script>", b"</SCRIPT>"),
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.prepare(self.mutate_document(b"</body>", bad + b"</body>"))
 
     def test_tagged_public_plan_prepares_script_free_recovery(self):
         import tempfile

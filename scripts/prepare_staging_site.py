@@ -405,7 +405,9 @@ def prepare(args):
         rows,
         lambda name: pending[name] if name in pending else raw_file(base / "public" / name),
         None,
-        regenerated=pending,
+        # Without the option nothing is let through as kept: every page, the base's
+        # included, must then be untagged.
+        regenerated=pending if args.allow_base_app_pages else rows,
     )
     tool.bind_source(args.expected_commit)
     tool.materialize(release / "public", rows, delta, base / "public")

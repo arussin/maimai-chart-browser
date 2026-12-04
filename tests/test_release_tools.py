@@ -2688,6 +2688,37 @@ class DriverGates(unittest.TestCase):
                     driver.prepare(path)
                 self.assertFalse((release / "driver.json").exists())
 
+    def test_driver_holds_kept_pages_to_the_base_release(self):
+        """A kept page is excused from the chosen state. The driver has both inventories,
+        so a page counts as kept only if it is the base release's page, byte for byte: a
+        page this release generated cannot be passed off as kept by its record."""
+        from maimai_intelligence.web_analytics import insert_beacon
+
+        tool.save(self.root / "spec.json", {**self.spec, "web_analytics_token": "0" * 32})
+        page = "en/songs/fixture/index.html"
+
+        def prepared(args):
+            release = Path(args.release)
+            self.make_release(release, insert_beacon(b"<body></body>", "0" * 32))
+            target = release / "public" / page
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b"<body></body>")
+            rows = tool.inventory(release / "public")
+            raw = tool.encoded(rows)
+            (release / "inventory.json.gz").write_bytes(gzip.compress(raw, mtime=0))
+            receipt = tool.read(release / "preparation.json")
+            record = tool.analytics_record(release / "public", rows, regenerated=set(rows) - {page})
+            self.assertEqual(record["kept_approved_pages"], [page])
+            receipt.update(web_analytics=record, inventory_sha256=tool.sha(raw), files=len(rows))
+            (release / "preparation.json").write_bytes(tool.encoded(receipt))
+
+        with (
+            patch.object(tool, "prepare", side_effect=prepared),
+            self.assertRaisesRegex(ValueError, "calls kept is not the base release's page"),
+        ):
+            driver.prepare(self.root / "spec.json")
+        self.assertFalse((self.release / "driver.json").exists())
+
     def test_driver_inherits_and_disables_for_both_release_kinds(self):
         from maimai_intelligence.web_analytics import insert_beacon
 
@@ -2701,8 +2732,10 @@ class DriverGates(unittest.TestCase):
                     "kind": kind,
                     "base_release": str(tagged_base),
                     "release": str(release),
-                    "without_web_analytics": disable,
                 }
+                # Inheriting is saying nothing at all: neither key is in the specification.
+                if disable:
+                    spec["without_web_analytics"] = True
                 if kind == "catalog":
                     del spec["base_commit"]
                     spec.update(run=str(self.root), export_artwork_source=str(tagged_base))
@@ -2710,7 +2743,8 @@ class DriverGates(unittest.TestCase):
                 tool.save(path, spec)
 
                 def prepared(args, disable=disable):
-                    self.assertEqual(args.without_web_analytics, disable)
+                    self.assertEqual(getattr(args, "without_web_analytics", False), disable)
+                    self.assertIsNone(getattr(args, "web_analytics_token", None))
                     self.make_release(
                         Path(args.release),
                         insert_beacon(b"<body></body>", None if disable else "0" * 32),

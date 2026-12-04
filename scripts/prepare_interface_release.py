@@ -264,10 +264,19 @@ def baseline(base, *, staging=False):
     verify(base / "public", rows)
     preparation = base / "preparation.json"
     receipt = read(preparation) if preparation.is_file() else {}
-    kept = receipt.get("web_analytics", {}).get("kept_approved_pages", [])
+    recorded = receipt.get("web_analytics", {}) if isinstance(receipt, dict) else None
+    require(isinstance(recorded, dict), "Invalid Web Analytics preparation record")
+    kept = recorded.get("kept_approved_pages", [])
     require(
         isinstance(kept, list) and all(isinstance(name, str) for name in kept),
         "Invalid kept Web Analytics page list",
+    )
+    # Which pages were kept from the base is known here only from the record, and the
+    # record is a file like any other. The sitemaps were written by the same source
+    # and list every page it generated, so a page they list was never a kept one.
+    require(
+        not set(kept) & sitemap_pages(base / "public", rows),
+        "A page the Web Analytics record calls kept is listed in the release's sitemaps",
     )
     analytics = analytics_record(base / "public", rows, regenerated=rows.keys() - set(kept))
     if "web_analytics" in receipt or analytics["enabled"] or analytics["kept_approved_other_token"]:
@@ -276,6 +285,22 @@ def baseline(base, *, staging=False):
             "Web Analytics preparation record differs from the release",
         )
     return rows, sha(raw), read(base / "public" / "manifest.json"), analytics
+
+
+def sitemap_pages(public, names):
+    """The file of every page a release's own sitemaps list."""
+    from urllib.parse import unquote, urlsplit
+
+    namespace = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
+    pages = set()
+    for name in names:
+        if not (name.startswith("sitemap") and name.endswith(".xml")):
+            continue
+        tree = ET.fromstring(raw_file(public / name))  # noqa: S314 -- a verified release's own
+        for node in tree.findall(namespace + "url"):
+            path = unquote(urlsplit(node.findtext(namespace + "loc") or "").path).lstrip("/")
+            pages.add(path + "index.html" if path == "" or path.endswith("/") else path)
+    return pages
 
 
 def analytics_record(public, names, *, regenerated=None):
