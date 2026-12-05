@@ -20,19 +20,75 @@ Worker's routes to what its file says, which is none. Releases use ``versions up
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 import re
 import sys
+import zlib
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 HOSTING_SCHEMA = "maimai-hosting-check-2"
+WORKER_ONLY_SCHEMA = "maimai-hosting-check-3"
+TRANSITION_SCHEMA = "maimai-worker-only-transition-1"
+PRODUCTION_MODES = (
+    ("production", "maimai.party", "maimai-party-site", "Pro Website", "both-hosts"),
+    ("production", "maimai.party", "maimai-party-site", "Free Website", "worker-only"),
+)
+WORKER_ONLY_FIELDS = {
+    "schema",
+    "observed_at",
+    "environment",
+    "release_mode",
+    "account_id",
+    "zone_id",
+    "zone_name",
+    "zone_plan",
+    "host",
+    "capacity_profile",
+    "worker",
+    "live_manifest_sha256",
+}
+TRANSITION_FIELDS = {
+    "schema",
+    "environment",
+    "account_id",
+    "worker",
+    "approved_by",
+    "approved_at",
+    "approval_source",
+    "final_both_hosts_driver_sha256",
+    "final_both_hosts_inventory_sha256",
+    "final_both_hosts_worker_version",
+    "rollback_uses_worker_versions",
+    "effective_zone_plan",
+}
 ABSENCE_SCHEMA = "maimai-worker-absence-1"
 BOOTSTRAP_SCHEMA = "maimai-site-worker-bootstrap-1"
 WORKER_FIELDS = ("name", "deployed", "deployed_at", "routes")
 OBSERVATION_FIELDS = ("sha256", "observed_at", "account_id", "worker")
+CONTEXT_FIELDS = (
+    "schema",
+    "environment",
+    "release_mode",
+    "zone_plan",
+    "host",
+    "zone_id",
+    "zone_name",
+    "capacity_profile",
+    "live_manifest_sha256",
+)
+
+
+def observation(check: dict[str, Any], digest: str) -> dict[str, Any]:
+    fields = OBSERVATION_FIELDS[1:]
+    if check.get("schema") == WORKER_ONLY_SCHEMA:
+        fields += CONTEXT_FIELDS
+    return {"sha256": digest, **{key: check.get(key) for key in fields}}
+
+
 # The same limit as for the Pages part of a hosting check.
 MAX_CHECK_AGE = timedelta(hours=1)
 # Before something is created or published, the account is read again, just before.
@@ -52,6 +108,238 @@ def now() -> datetime:
 def require(condition: object, message: str) -> None:
     if not condition:
         raise ValueError(message)
+
+
+def release_context(value: dict[str, Any]) -> tuple[str, str]:
+    """Omitted fields mean historical production/both-hosts, never Worker-only."""
+    require(isinstance(value, dict), "Release context must be an object")
+    mode = value.get("release_mode", "both-hosts")
+    environment = value.get("environment", "production")
+    require(
+        (environment, mode) in tuple((row[0], row[4]) for row in PRODUCTION_MODES),
+        "Only production both-hosts or worker-only preparation is built",
+    )
+    return mode, environment
+
+
+def valid_digest(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def valid_version(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", value) is not None
+    )
+
+
+def worker_only_hosting(path: Path, worker: dict[str, Any], at: datetime) -> dict[str, Any]:
+    """Validate a supplied production observation, without acquiring account evidence."""
+    check, digest = read_once(path, closed=True)
+    return validate_worker_only_hosting(check, digest, worker, at)
+
+
+def validate_worker_only_hosting(
+    check: dict[str, Any], digest: str, worker: dict[str, Any], at: datetime
+) -> dict[str, Any]:
+    """Validate the already closed-parsed observation that the caller will retain."""
+    require(
+        isinstance(worker, dict)
+        and set(worker) == {"name", "account_id", "zone_id", "base_version"}
+        and valid_account(worker["account_id"])
+        and valid_account(worker["zone_id"])
+        and valid_version(worker["base_version"]),
+        "Worker-only input takes name, account_id, zone_id and base_version",
+    )
+    require(
+        isinstance(check, dict)
+        and set(check) == WORKER_ONLY_FIELDS
+        and check["schema"] == WORKER_ONLY_SCHEMA,
+        "Unexpected Worker-only hosting check fields or schema",
+    )
+    mode, environment = release_context(check)
+    require(
+        mode == "worker-only"
+        and (environment, check["host"], worker["name"], check["zone_plan"], mode)
+        in PRODUCTION_MODES
+        and check["zone_name"] == check["host"]
+        and check["zone_id"] == worker["zone_id"]
+        and check["capacity_profile"] == "workers-paid-100000"
+        and valid_digest(check["live_manifest_sha256"]),
+        "Worker-only hosting mode, plan, zone, target or manifest binding differs",
+    )
+    checked_observation(
+        observation(check, digest),
+        {**worker, "serves_production": True},
+        check["host"],
+        at,
+        (worker["base_version"],),
+        MAX_CHECK_AGE,
+    )
+    return check
+
+
+def bound_inventory(base: Path, preparation: dict, state: dict, deployment: dict) -> dict:
+    """Trust the recorded inventory, bound by all three records; do not rehash public/."""
+    from maimai_intelligence.release_composition import inventory_from_records
+    from scripts.release_files import checked
+
+    path = checked(base / "inventory.json.gz")
+    require(path.is_file(), "The live release folder has no inventory.json.gz")
+    try:
+        with gzip.open(path, "rb") as stream:
+            raw = stream.read(16 * 1024**2 + 1)
+    except (OSError, EOFError, zlib.error) as error:
+        raise ValueError("Invalid compressed release inventory") from error
+    require(len(raw) <= 16 * 1024**2, "Recorded inventory is too large")
+    rows = json.loads(raw)
+    require(isinstance(rows, dict), "Recorded inventory must be an object")
+    inventory_from_records(rows)
+    digest = hashlib.sha256(raw).hexdigest()
+    receipt = deployment.get("receipt", {})
+    bound = receipt.get("bound", {}) if isinstance(receipt, dict) else {}
+    require(
+        isinstance(bound, dict)
+        and preparation.get("inventory_sha256")
+        == state.get("inventory_sha256")
+        == bound.get("inventory_sha256")
+        == digest
+        and type(preparation.get("files")) is int
+        and preparation["files"] == len(rows),
+        "The live release inventory hash and count do not agree with its records",
+    )
+    return rows
+
+
+def production_base(base: Path, preparation: dict, state: dict) -> str:
+    from scripts.release_files import is_staging_site
+
+    require(
+        isinstance(preparation, dict) and isinstance(state, dict), "Base records must be objects"
+    )
+    mode, _ = release_context(preparation)
+    require(
+        mode == "both-hosts" or preparation.get("environment") == "production",
+        "A Worker-only base must explicitly record its production environment",
+    )
+    require(
+        not is_staging_site(base) and release_context(state.get("spec", {}))[1] == "production",
+        "A staging site cannot supply production Worker evidence",
+    )
+    schemas = (
+        ("maimai-interface-release-1", "maimai-data-release-1")
+        if mode == "both-hosts"
+        else ("maimai-interface-release-2", "maimai-data-release-2")
+    )
+    require(preparation.get("schema") in schemas, "Base preparation schema and mode disagree")
+    require(
+        release_context(state.get("spec", {}))[0] == mode,
+        "Base driver and preparation modes disagree",
+    )
+    return mode
+
+
+def worker_base(base: Path, worker: dict[str, Any]) -> tuple[dict, dict]:
+    """The existing deployment schema binds the inventory through its command receipt."""
+    from scripts.release_files import raw_file
+
+    def record(name: str) -> tuple[dict, str]:
+        # Release receipts can exceed the small account observation's 1 MiB bound.
+        raw = raw_file(base / name)
+        return json.loads(raw), hashlib.sha256(raw).hexdigest()
+
+    preparation, prepared_sha = record("preparation.json")
+    state, state_sha = record("driver.json")
+    deployment, _ = record("worker-deployment.json")
+    mode = production_base(base, preparation, state)
+    worker_identity(preparation, worker)
+    require(isinstance(deployment, dict), "Base deployment must be an object")
+    section = state.get("spec", {}).get("worker", {})
+    receipt = deployment.get("receipt", {})
+    require(
+        isinstance(section, dict) and isinstance(receipt, dict), "Invalid base Worker or receipt"
+    )
+    bound = receipt.get("bound", {})
+    require(
+        isinstance(bound, dict)
+        and state.get("schema")
+        == "maimai-release-driver-" + ("2" if mode == "worker-only" else "1")
+        and deployment.get("schema")
+        == "maimai-worker-deployment-" + ("2" if mode == "worker-only" else "1")
+        and deployment.get("worker") == section.get("name") == worker["name"]
+        and deployment.get("version_id") == worker["base_version"]
+        and section.get("account_id") == receipt.get("account_id") == worker["account_id"]
+        and receipt.get("schema")
+        == "maimai-release-command-receipt-" + ("3" if mode == "worker-only" else "2")
+        and receipt.get("stage") == "worker-deploy"
+        and receipt.get("outcome") == "completed"
+        and type(receipt.get("exit_code")) is int
+        and receipt["exit_code"] == 0
+        and isinstance(receipt.get("observed"), dict)
+        and receipt["observed"].get("deployed")
+        == {"worker": worker["name"], "version": worker["base_version"]}
+        and bound.get("driver.json") == state_sha
+        and state.get("preparation_sha256")
+        == deployment.get("preparation_sha256")
+        == bound.get("preparation_sha256")
+        == prepared_sha,
+        "The base Worker deployment, account, version or preparation bindings disagree",
+    )
+    rows = bound_inventory(base, preparation, state, deployment)
+    return preparation, rows
+
+
+def worker_identity(preparation: dict, worker: dict) -> None:
+    if release_context(preparation)[0] == "worker-only":
+        recorded = preparation.get("worker")
+        require(
+            isinstance(recorded, dict)
+            and valid_account(worker.get("zone_id"))
+            and all(
+                recorded.get(key) == worker.get(key) for key in ("name", "account_id", "zone_id")
+            ),
+            "The Worker-only base records another Worker, account or zone",
+        )
+
+
+def transition_acceptance(
+    path: Path, base: Path, worker: dict[str, Any], preparation: dict, at: datetime
+) -> str:
+    from scripts.release_files import checked
+
+    value, digest = read_once(path, closed=True)
+    require(
+        isinstance(value, dict)
+        and set(value) == TRANSITION_FIELDS
+        and value["schema"] == TRANSITION_SCHEMA
+        and value["environment"] == "production"
+        and value["account_id"] == worker["account_id"]
+        and value["worker"] == worker["name"]
+        and value["approved_by"] == "Adam"
+        and isinstance(value["approval_source"], str)
+        and bool(value["approval_source"].strip())
+        and value["rollback_uses_worker_versions"] is True
+        and value["effective_zone_plan"] == "Free Website"
+        and valid_digest(value["final_both_hosts_driver_sha256"])
+        and valid_digest(value["final_both_hosts_inventory_sha256"])
+        and valid_version(value["final_both_hosts_worker_version"]),
+        "Invalid Worker-only transition acceptance",
+    )
+    require(moment(value["approved_at"]) <= at, "Transition approval is in the future")
+    mode, _ = release_context(preparation)
+    if mode == "both-hosts":
+        require(
+            value["final_both_hosts_driver_sha256"] == sha256(checked(base / "driver.json"))
+            and value["final_both_hosts_inventory_sha256"] == preparation["inventory_sha256"]
+            and value["final_both_hosts_worker_version"] == worker["base_version"],
+            "Transition acceptance does not name the final both-hosts base",
+        )
+    else:
+        require(
+            preparation.get("transition_acceptance_sha256") == digest,
+            "The Worker-only base carries another transition acceptance",
+        )
+    return digest
 
 
 def moment(value: object) -> datetime:
@@ -116,7 +404,7 @@ def sha256(path: Path) -> str:
     return value.hexdigest()
 
 
-def read_once(path: Path) -> tuple[Any, str]:
+def read_once(path: Path, *, closed: bool = False) -> tuple[Any, str]:
     """A small JSON file and its SHA-256, from one reading of its bytes, so the hash is of
     exactly what was judged."""
     path = Path(path)
@@ -124,7 +412,18 @@ def read_once(path: Path) -> tuple[Any, str]:
     with path.open("rb") as stream:
         raw = stream.read(1024**2 + 1)
     require(len(raw) <= 1024**2, "The file is too large to be a reading of the account")
-    return json.loads(raw.decode("utf-8-sig")), hashlib.sha256(raw).hexdigest()
+
+    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        value: dict[str, Any] = {}
+        for key, item in pairs:
+            require(key not in value, "Duplicate contract key: " + key)
+            value[key] = item
+        return value
+
+    return (
+        json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique if closed else None),
+        hashlib.sha256(raw).hexdigest(),
+    )
 
 
 def route_parts(pattern: str) -> tuple[str | None, str, str, str]:
@@ -176,9 +475,34 @@ def checked_observation(
     read on its account no longer than ``max_age`` before ``at``, this Worker, one of the
     expected versions alone at 100%, and routed to the production hostname exactly when the
     section says it serves production."""
+    fields = OBSERVATION_FIELDS
+    if "zone_id" in worker:
+        require(
+            isinstance(observed, dict) and observed.get("schema") == WORKER_ONLY_SCHEMA,
+            "Worker-only requires the complete schema-3 observation",
+        )
+    if isinstance(observed, dict) and observed.get("schema") == WORKER_ONLY_SCHEMA:
+        fields += CONTEXT_FIELDS
+        require(
+            (
+                observed.get("environment"),
+                observed.get("host"),
+                worker["name"],
+                observed.get("zone_plan"),
+                observed.get("release_mode"),
+            )
+            in PRODUCTION_MODES
+            and observed.get("release_mode") == "worker-only"
+            and observed.get("host") == host == observed.get("zone_name")
+            and observed.get("zone_id") == worker.get("zone_id")
+            and valid_account(observed.get("zone_id"))
+            and observed.get("capacity_profile") == "workers-paid-100000"
+            and valid_digest(observed.get("live_manifest_sha256")),
+            "Worker-only observation mode, plan, host or zone differs",
+        )
     require(
         isinstance(observed, dict)
-        and set(observed) == set(OBSERVATION_FIELDS)
+        and set(observed) == set(fields)
         and isinstance(observed["sha256"], str)
         and re.fullmatch(r"[0-9a-f]{64}", observed["sha256"]) is not None,
         "The reading of the Worker takes exactly: " + ", ".join(OBSERVATION_FIELDS),
@@ -240,7 +564,22 @@ def checked_hosting(
 ) -> dict[str, Any]:
     """A hosting check file's reading of the Worker, checked; returned with the file's hash
     so that whatever is done on its strength can name it."""
-    check, digest = read_once(path)
+    check, digest = read_once(path, closed="zone_id" in worker)
+    if "zone_id" in worker:
+        require(
+            isinstance(check, dict)
+            and set(check) == WORKER_ONLY_FIELDS
+            and check.get("schema") == WORKER_ONLY_SCHEMA,
+            "Worker-only requires the complete schema-3 hosting check",
+        )
+        return checked_observation(
+            observation(check, digest),
+            worker,
+            host,
+            at,
+            versions or (worker["base_version"],),
+            max_age,
+        )
     require(
         isinstance(check, dict) and check.get("schema") == HOSTING_SCHEMA,
         "A release with a worker section needs a hosting check that reads the Worker: "
@@ -298,7 +637,7 @@ def bootstrap(
 ) -> dict[str, Any]:
     """Write the placeholder, its configuration and a record of both; return the record."""
     # The release tools' own path rule: an ordinary local path, no links on the way.
-    from scripts.prepare_interface_release import checked
+    from scripts.release_files import checked
 
     require(valid_name(name), "Invalid Worker name")
     require(valid_compatibility_date(compatibility_date), "Invalid Worker compatibility date")

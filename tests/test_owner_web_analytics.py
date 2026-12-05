@@ -5,6 +5,7 @@ import io
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from functools import cache
 from pathlib import Path
 from unittest.mock import patch
 
@@ -23,10 +24,39 @@ from tests.test_staging_site import (
 )
 
 
+@cache
+def production_fixture_bytes():
+    """Build the immutable fixture once; each test still writes its own real files."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        production_release(root, web_analytics_token="0" * 32)
+        rows = {
+            path.relative_to(root).as_posix(): path.read_bytes()
+            for path in root.rglob("*")
+            if path.is_file()
+        }
+        # A cached template must never carry another test's absolute paths.
+        spellings = (str(root), root.as_posix(), str(root).replace("\\", "\\\\"))
+        assert not any(spelling.encode() in raw for raw in rows.values() for spelling in spellings)
+        return rows
+
+
+def production_fixture(root):
+    for name, raw in production_fixture_bytes().items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw)
+    return root / "base"
+
+
 class OwnerWebAnalytics(unittest.TestCase):
     def setUp(self):
+        from tests.test_release_tools import bounded_fixture_file
+
+        self.enterContext(patch.object(tool, "raw_file", new=bounded_fixture_file))
+        self.enterContext(patch.object(data, "raw_file", new=bounded_fixture_file))
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.base = production_release(self.root, web_analytics_token="0" * 32)
+        self.base = production_fixture(self.root)
         self.enterContext(patch.object(tool, "SOURCE", REPO))
         self.enterContext(patch.object(tool, "git", committed))
         self.enterContext(patch.object(tool, "bind_source"))

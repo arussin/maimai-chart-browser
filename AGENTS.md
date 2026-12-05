@@ -35,6 +35,9 @@
   production releases are assembled with `scripts/prepare_interface_release.py`
   or `scripts/prepare_data_release.py` (see `docs/OWNER_PUBLICATION.md`), which
   enforce 100,000 files, 25 MiB per file and a hosting check under an hour old.
+  Both-hosts uses Pages on an observed Pro zone; Worker-only uses Workers Paid
+  capacity on an observed Free zone, with the required transition acceptance.
+  Publish through `scripts/release_driver.py`; direct catalog publishing is retired.
   An over-capacity review bundle is evidence only, not a deployable release.
 - SEO, active usage and owner reports share a combined launch gate. Local tests
   and configuration do not authorize account changes, provisioning or deployment.

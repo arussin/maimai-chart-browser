@@ -37,15 +37,24 @@ import hashlib
 import json
 import os
 import shutil
-import stat
 import subprocess
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import UTC, datetime
 from pathlib import Path
 
-MAX_FILE = 25 * 1024**2
+from scripts.release_files import MAX_FILE as MAX_FILE
+from scripts.release_files import STAGING_BROWSER_RECEIPT as STAGING_BROWSER_RECEIPT
+from scripts.release_files import STAGING_SITE_SCHEMA as STAGING_SITE_SCHEMA
+from scripts.release_files import checked as checked
+from scripts.release_files import is_staging_site as is_staging_site
+from scripts.release_files import raw_file as raw_file
+from scripts.release_files import read as read
+from scripts.release_files import require as require
+
 PAID_FILES = 100_000
+DEFAULT_FILES = 20_000
+WORKER_CONFIGURATION_FILES = 2
 HOSTING_SCHEMAS = ("maimai-hosting-check-1", "maimai-hosting-check-2")
 # Past these shares of a limit, a release says so. A release over a limit is refused.
 FILES_WARNING, FILE_BYTES_WARNING = 0.8, 0.9
@@ -72,10 +81,6 @@ IMMUTABLE = (*DATA, "browser/", "browser-resources/")
 # _redirects is guarded separately: its hand-kept lines are preserved by release_redirects,
 # and any change to the file needs --allow-redirects-change.
 PRESERVED = ("manifest.json", "permalinks.json", "robots.txt")
-# What marks a staging site (``prepare_staging_site.py``): the staging browser build's
-# own receipt in its planner input, and the schema of its record.
-STAGING_BROWSER_RECEIPT = "staging-build.json"
-STAGING_SITE_SCHEMA = "maimai-staging-site-1"
 BRAND_INPUTS = ("favicon.ico", "og-image.png")
 SHELL_INPUTS = (
     "challenge-review.html",
@@ -104,11 +109,6 @@ GIT = "git"
 SOURCE = Path()
 
 
-def require(value, message):
-    if not value:
-        raise ValueError(message)
-
-
 def now():
     return datetime.now(UTC)
 
@@ -125,30 +125,6 @@ def fingerprint(raw):
     return {"bytes": len(raw), "sha256": sha(raw)}
 
 
-_PLAIN_DIRECTORIES: set[str] = set()
-
-
-def checked(path):
-    path = Path(os.path.abspath(path))
-    require(not str(path).startswith("\\\\"), "Use an ordinary local path")
-    for part in (path, *path.parents):
-        key = str(part)
-        # A directory already seen to be an ordinary directory in this run is not
-        # re-examined for every file beneath it. Files are always examined.
-        if key in _PLAIN_DIRECTORIES:
-            break
-        if not part.exists() and not part.is_symlink():
-            continue
-        info = part.lstat()
-        require(
-            not stat.S_ISLNK(info.st_mode) and not getattr(info, "st_reparse_tag", 0) & 0x20000000,
-            "Filesystem redirects are not permitted: " + str(part),
-        )
-        if stat.S_ISDIR(info.st_mode):
-            _PLAIN_DIRECTORIES.add(key)
-    return path.resolve()
-
-
 def relative(name):
     require(
         isinstance(name, str) and bool(name) and not any(c in name for c in '\\:%?#*"<>|'),
@@ -159,19 +135,6 @@ def relative(name):
         "Invalid artifact path",
     )
     return name
-
-
-def raw_file(path, limit=MAX_FILE):
-    path = checked(path)
-    require(path.is_file(), "Expected a regular file: " + str(path))
-    with path.open("rb") as stream:
-        raw = stream.read(limit + 1)
-    require(len(raw) <= limit, "Input exceeds its read limit: " + str(path))
-    return raw
-
-
-def read(path, limit=MAX_FILE):
-    return json.loads(raw_file(path, limit).decode("utf-8-sig"))
 
 
 def save(path, value):
@@ -229,19 +192,6 @@ def bind_source(expected_commit):
             index.removeprefix("i/") == working.removeprefix("w/"),
             "Working copy line endings differ from the committed bytes: " + name,
         )
-
-
-def is_staging_site(base):
-    """Whether a release folder is a staging site. Either mark is enough, so a folder
-    that has lost one of them is still known for what it is."""
-    marker = base / "planner-input" / STAGING_BROWSER_RECEIPT
-    if marker.exists() or marker.is_symlink():
-        return True
-    record = base / "preparation.json"
-    if not record.exists() and not record.is_symlink():
-        return False
-    value = read(record)
-    return isinstance(value, dict) and value.get("schema") == STAGING_SITE_SCHEMA
 
 
 def baseline(base, *, staging=False):
@@ -357,11 +307,14 @@ def live_manifest():
 
 
 def hosting_check(path, base_deployment):
-    """Automated replacement for the capacity review: read back from the Cloudflare API."""
+    """Validate the supplied Pages observation; this does not read the account."""
+    from scripts import site_worker
+
     check = read(path)
     # The second form also reads the site Worker; the driver checks that part.
     require(check.get("schema") in HOSTING_SCHEMAS, "Unexpected hosting check")
-    observed = datetime.fromisoformat(check["observed_at"].replace("Z", "+00:00"))
+    require(site_worker.release_context(check)[0] == "both-hosts", "Unexpected hosting mode")
+    observed = site_worker.moment(check.get("observed_at"))
     require(
         0 <= (now() - observed).total_seconds() <= 3600,
         "Refresh the hosting check; maximum age is one hour",
@@ -385,9 +338,95 @@ def hosting_check(path, base_deployment):
     return check
 
 
+def preparation_hosting(args, base):
+    """Keep legacy preparation unchanged; Worker-only gates apply even without a driver."""
+    from scripts import site_worker
+
+    mode, _ = site_worker.release_context(vars(args))
+    if mode == "both-hosts":
+        require(getattr(args, "base_deployment", None), "both-hosts requires base_deployment")
+        require(
+            getattr(args, "transition_acceptance", None) is None,
+            "Transition acceptance is only for worker-only preparation",
+        )
+        return hosting_check(args.hosting_check, args.base_deployment), None
+    require(
+        all(getattr(args, name, None) is None for name in ("base_deployment", "preview_branch")),
+        "worker-only rejects Pages inputs: base_deployment and preview_branch",
+    )
+    require(
+        getattr(args, "observed_manifest", None) is not None,
+        "worker-only requires observed_manifest",
+    )
+    require(
+        getattr(args, "transition_acceptance", None) is not None,
+        "worker-only requires transition_acceptance",
+    )
+    worker = getattr(args, "worker", None)
+    if isinstance(worker, (str, Path)):
+        worker, _ = site_worker.read_once(checked(worker), closed=True)
+    hosting = site_worker.worker_only_hosting(checked(args.hosting_check), worker, now())
+    preparation, rows = site_worker.worker_base(base, worker)
+    acceptance = site_worker.transition_acceptance(
+        checked(args.transition_acceptance), base, worker, preparation, now()
+    )
+    return hosting, {
+        "worker": worker,
+        "transition_acceptance_sha256": acceptance,
+        "files": len(rows),
+    }
+
+
+def worker_only_receipt(receipt, context):
+    if context is not None:
+        receipt["schema"] = receipt["schema"].removesuffix("1") + "2"
+        del receipt["base_deployment"]
+        receipt.update(
+            base_version=context["worker"]["base_version"],
+            release_mode="worker-only",
+            environment="production",
+            worker=context["worker"],
+            transition_acceptance_sha256=context["transition_acceptance_sha256"],
+            remaining_gates=[
+                "Worker version upload and checks",
+                "Adam's approval before production",
+                "Worker deployment and checks",
+                "Worker-only retention",
+            ],
+        )
+
+
+def preparation_arguments(parser):
+    parser.add_argument(
+        "--release-mode", choices=("both-hosts", "worker-only"), default="both-hosts"
+    )
+    parser.add_argument("--environment", choices=("production",), default="production")
+    parser.add_argument(
+        "--worker",
+        type=Path,
+        help="Worker-only target JSON: name, account_id, zone_id, base_version",
+    )
+    parser.add_argument("--transition-acceptance", type=Path)
+
+
+def parse_preparation_arguments(parser):
+    args = parser.parse_args()
+    if args.release_mode == "both-hosts" and (
+        args.worker is not None or args.transition_acceptance is not None
+    ):
+        parser.error("--worker and --transition-acceptance require --release-mode worker-only")
+    if args.release_mode == "both-hosts" and args.base_deployment is None:
+        parser.error("the following arguments are required: --base-deployment")
+    return args
+
+
 def observed_manifest(args, hosting):
     """Use an explicitly supplied observation offline, or the legacy live read."""
     path = getattr(args, "observed_manifest", None)
+    require(
+        hosting.get("schema") != "maimai-hosting-check-3" or path is not None,
+        "worker-only requires observed_manifest; no network fallback",
+    )
     if path is None:
         return live_manifest()
     raw = raw_file(path, 8 * 1024**2)
@@ -794,7 +833,12 @@ def prepare(args):
     )
     require(release.parent.is_dir(), "Release parent folder is missing")
     bind_source(args.expected_commit)
-    hosting = hosting_check(args.hosting_check, args.base_deployment)
+    hosting, worker_context = preparation_hosting(args, base)
+    if worker_context is not None:
+        require(
+            worker_context["files"] - WORKER_CONFIGURATION_FILES > DEFAULT_FILES,
+            "The base Worker release does not demonstrate capacity above the default",
+        )
     prior, prior_inventory_sha, manifest, base_analytics = baseline(base)
     web_analytics_token = analytics_choice(args, base, base_analytics)
     live = observed_manifest(args, hosting)
@@ -934,7 +978,7 @@ def prepare(args):
         "script_sha256": sha(raw_file(__file__)),
         "base_release": str(base),
         "base_commit": args.base_commit,
-        "base_deployment": args.base_deployment,
+        "base_deployment": getattr(args, "base_deployment", None),
         "base_inventory_sha256": prior_inventory_sha,
         "base_manifest_sha256": sha(live),
         "live_manifest_matched_base": getattr(args, "observed_manifest", None) is None,
@@ -969,6 +1013,7 @@ def prepare(args):
         else None,
         "remaining_gates": ["preview upload and checks", "Adam's approval before production"],
     }
+    worker_only_receipt(receipt, worker_context)
     save(release / "preparation.json", receipt)
     shown = {
         key: receipt[key]
@@ -985,6 +1030,10 @@ def prepare(args):
             "inventory_sha256",
         )
     }
+    if worker_context is not None:
+        shown.update(
+            release_mode=receipt["release_mode"], remaining_gates=receipt["remaining_gates"]
+        )
     print(json.dumps({**shown, "warnings": receipt["limits"]["headroom"]["warnings"]}, indent=1))
 
 
@@ -1005,7 +1054,7 @@ def main():
         "--base-commit", required=True, help="Commit the previous release was built from"
     )
     parser.add_argument(
-        "--base-deployment", required=True, help="Pages deployment id that is in production now"
+        "--base-deployment", help="Pages deployment id that is in production now (both-hosts only)"
     )
     parser.add_argument("--release", type=Path, required=True, help="Fresh folder for this release")
     parser.add_argument("--hosting-check", type=Path, required=True)
@@ -1029,8 +1078,9 @@ def main():
         "--release-date", help="Explicit YYYY-MM-DD; required whenever any sitemap changes"
     )
     analytics_arguments(parser)
+    preparation_arguments(parser)
     parser.add_argument("--git", default="git")
-    args = parser.parse_args()
+    args = parse_preparation_arguments(parser)
     GIT, SOURCE = args.git, checked(args.source)
     prepare(args)
 

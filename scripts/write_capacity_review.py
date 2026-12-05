@@ -17,7 +17,7 @@ The first form writes a pages-capacity-review-1, which rests on the zone's plan.
 With ``--worker`` it writes a workers-capacity-review-1 for the site Worker
 instead, which rests on Workers Paid and is the one that still holds once the
 zone has no paid plan. That form needs the hosting check that reads the Worker
-(maimai-hosting-check-2) and a live release folder whose Worker deploy is the
+(maimai-hosting-check-2 or production maimai-hosting-check-3) and a live release folder whose Worker deploy is the
 version the check shows in place, recorded as completed on that account and
 bound to the folder's preparation and driver records as they are now. The Workers plan is not readable through the
 API with the access these tools have, so its name and price are carried from the
@@ -31,6 +31,7 @@ import os
 import re
 import sys
 from datetime import UTC, datetime
+from pathlib import Path
 
 DEFAULT_FILES = 20_000
 # Wrangler reads _headers and _redirects from the folder as configuration; they are not
@@ -77,11 +78,22 @@ def file_sha256(name):
     return value.hexdigest()
 
 
-with open(hosting_path, encoding="utf-8") as stream:
-    hosting = json.load(stream)
-observed = instant(hosting["observed_at"])
+if for_worker:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from scripts import site_worker
+
+    try:
+        hosting, hosting_digest = site_worker.read_once(Path(hosting_path), closed=True)
+        site_worker.require(isinstance(hosting, dict), "Hosting check must be an object")
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
+else:
+    with open(hosting_path, encoding="utf-8") as stream:
+        hosting = json.load(stream)
+observed = aware(hosting.get("observed_at"))
 now = datetime.now(UTC)
-if not 0 <= (now - observed).total_seconds() <= 3600:
+if observed is None or not 0 <= (now - observed).total_seconds() <= 3600:
     raise SystemExit("Refresh the hosting check; maximum age is one hour")
 
 
@@ -170,10 +182,11 @@ def pages_review():
 def worker_review():
     """The site Worker's review: the account shows one version of the Worker in place, and
     the live release folder records that version as the deploy of a release with more
-    files than the default allows. Nothing about the zone's plan or Pages is read."""
-    if hosting.get("schema") != "maimai-hosting-check-2":
+    files than the default allows. Schema 2 remains independent of the zone plan;
+    schema 3 must satisfy its production Free-zone contract. Neither reads Pages."""
+    if hosting.get("schema") not in ("maimai-hosting-check-2", "maimai-hosting-check-3"):
         raise SystemExit(
-            "The Worker's review needs the hosting check that reads the Worker: maimai-hosting-check-2"
+            "The Worker's review needs maimai-hosting-check-2 or maimai-hosting-check-3"
         )
     account, seen = hosting.get("account_id"), hosting.get("worker")
     if (
@@ -199,6 +212,24 @@ def worker_review():
     ):
         raise SystemExit("The Worker does not have one version alone at 100%")
     version = deployed[0]["version_id"]
+    try:
+        mode, _ = site_worker.release_context(hosting)
+        if hosting["schema"] == "maimai-hosting-check-2":
+            site_worker.require(mode == "both-hosts", "Schema-2 hosting requires both-hosts mode")
+        if hosting["schema"] == "maimai-hosting-check-3":
+            site_worker.validate_worker_only_hosting(
+                hosting,
+                hosting_digest,
+                {
+                    "name": seen["name"],
+                    "account_id": account,
+                    "zone_id": hosting.get("zone_id"),
+                    "base_version": version,
+                },
+                now,
+            )
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
     deployed_at = aware(seen["deployed_at"])
     if deployed_at is None or deployed_at > observed:
         raise SystemExit(
@@ -219,7 +250,12 @@ def worker_review():
         bound = receipt.get("bound") if isinstance(receipt, dict) else None
         return (
             isinstance(bound, dict)
-            and receipt.get("schema") == "maimai-release-command-receipt-2"
+            and receipt.get("schema")
+            == (
+                "maimai-release-command-receipt-3"
+                if state.get("schema") == "maimai-release-driver-2"
+                else "maimai-release-command-receipt-2"
+            )
             and receipt.get("stage") == stage
             and receipt.get("outcome") == "completed"
             and type(receipt.get("exit_code")) is int
@@ -231,7 +267,12 @@ def worker_review():
 
     if (
         not isinstance(deployment, dict)
-        or deployment.get("schema") != "maimai-worker-deployment-1"
+        or deployment.get("schema")
+        != (
+            "maimai-worker-deployment-2"
+            if state.get("schema") == "maimai-release-driver-2"
+            else "maimai-worker-deployment-1"
+        )
         or deployment.get("worker") != seen["name"]
         or deployment.get("version_id") != version
     ):
@@ -247,9 +288,15 @@ def worker_review():
     ):
         raise SystemExit("The live release was made for another Worker or another account")
     if (
-        state.get("schema") != "maimai-release-driver-1"
+        state.get("schema") not in ("maimai-release-driver-1", "maimai-release-driver-2")
         or not isinstance(preparation, dict)
-        or preparation.get("schema") not in ("maimai-interface-release-1", "maimai-data-release-1")
+        or preparation.get("schema")
+        not in (
+            "maimai-interface-release-1",
+            "maimai-data-release-1",
+            "maimai-interface-release-2",
+            "maimai-data-release-2",
+        )
         or state.get("preparation_sha256") != preparation_sha256
         or deployment.get("preparation_sha256") != preparation_sha256
         or deployment.get("worker_version_sha256") != file_sha256("worker-version.json")
@@ -298,6 +345,24 @@ def worker_review():
     files = preparation.get("files")
     if type(files) is not int or files - WORKER_CONFIGURATION_FILES <= DEFAULT_FILES:
         raise SystemExit("The live release does not demonstrate capacity above the default")
+
+    try:
+        mode = site_worker.production_base(Path(live_release), preparation, state)
+        site_worker.worker_identity(
+            preparation,
+            {"name": seen["name"], "account_id": account, "zone_id": hosting.get("zone_id")},
+        )
+        site_worker.require(
+            state["schema"] == "maimai-release-driver-" + ("2" if mode == "worker-only" else "1"),
+            "The live release mode and driver schema disagree",
+        )
+        site_worker.require(
+            seen["name"] == "maimai-party-site",
+            "A staging or other Worker cannot supply production capacity evidence",
+        )
+        site_worker.bound_inventory(Path(live_release), preparation, state, deployment)
+    except (ValueError, OSError, EOFError) as error:
+        raise SystemExit(str(error)) from None
 
     os.makedirs(output)
     entitlement = write(

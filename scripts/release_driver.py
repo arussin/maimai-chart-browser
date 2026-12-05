@@ -3,12 +3,15 @@
 Run with python -B -m scripts.release_driver. Preparation uses a JSON specification;
 deployment observations and approval are supplied explicitly, never fetched.
 
-A specification with a ``worker`` section also publishes the release as one version of a
+In both-hosts mode, a specification with a ``worker`` section publishes one version of a
 Worker with static assets, beside Pages: the version is uploaded and checked after the Pages
 preview, named in the approval, and deployed after Pages production. Such a release runs
 each of its four commands through ``run_release_command``, which asks this module for the
 command at that moment, after every gate has been checked again, and writes the receipt the
 stage is then recorded with.
+
+Worker-only production uses just the Worker stages, with its own approval,
+deployment and retention chain and numbered recovery records.
 """
 
 from __future__ import annotations
@@ -33,12 +36,14 @@ from scripts import site_worker
 
 PROJECT = "maimai-party"
 SCHEMA = "maimai-release-driver-1"
+WORKER_ONLY_SCHEMA = "maimai-release-driver-2"
 RECEIPT_SCHEMA = "maimai-release-command-receipt-2"
+WORKER_ONLY_RECEIPT_SCHEMA = "maimai-release-command-receipt-3"
 # The first form carried no reading of the account before a production stage. It was never
 # used for a published release; a receipt in it is named for what it is and refused.
 EARLIER_RECEIPT_SCHEMA = "maimai-release-command-receipt-1"
 PAGES_STAGES = ("preview", "production")
-WORKER_STAGES = ("worker-version", "worker-deploy")
+WORKER_STAGES = ("worker-version", "worker-deploy", "worker-rollback")
 # The stages that change what is published. Before each, the account is read again.
 PRODUCTION_STAGES = ("production", "worker-deploy")
 # The hostname visitors use. A route from it to the site Worker is the cutover.
@@ -58,17 +63,49 @@ RECORDS = {
     "worker-deploy": "worker-deployment.json",
 }
 # The records that exist before a stage's command runs. Its receipt is bound to them.
-EARLIER_RECORDS = {
-    "preview": (),
-    "worker-version": ("preview-upload.json",),
-    "production": ("preview-upload.json", "worker-version.json", "production-gate.json"),
-    "worker-deploy": (
-        "preview-upload.json",
-        "worker-version.json",
-        "production-gate.json",
-        "deployment.json",
-    ),
+MODE_STAGES = {
+    "both-hosts": {
+        "preview": (),
+        "worker-version": ("preview-upload.json",),
+        "production": ("preview-upload.json", "worker-version.json", "production-gate.json"),
+        "worker-deploy": (
+            "preview-upload.json",
+            "worker-version.json",
+            "production-gate.json",
+            "deployment.json",
+        ),
+    },
+    "worker-only": {
+        "worker-version": (),
+        "worker-deploy": ("worker-version.json", "production-gate.json"),
+        "worker-rollback": ("worker-version.json", "production-gate.json"),
+    },
 }
+EARLIER_RECORDS = MODE_STAGES["both-hosts"]  # Historical callers.
+ALL_STAGES = tuple(dict.fromkeys(stage for stages in MODE_STAGES.values() for stage in stages))
+
+
+def worker_only(state):
+    return site_worker.release_context(state["spec"])[0] == "worker-only"
+
+
+def stages(state):
+    mode, _ = site_worker.release_context(state["spec"])
+    return {
+        stage: earlier
+        for stage, earlier in MODE_STAGES[mode].items()
+        if stage in PAGES_STAGES or "worker" in state["spec"]
+    }
+
+
+def require_stage(state, stage):
+    if not worker_only(state) and stage in WORKER_STAGES and "worker" not in state["spec"]:
+        raise ValueError("This release has no Worker section")
+    tool.require(stage in stages(state), "Stage is outside the selected release mode")
+
+
+def preparation_worker(spec):
+    return {key: spec["worker"][key] for key in ("name", "account_id", "zone_id", "base_version")}
 
 
 def digest(path, limit=256 * 1024**2):
@@ -109,6 +146,7 @@ def is_uuid(value):
 
 
 def upload_argv(release, state, stage):
+    require_stage(state, stage)
     spec = state["spec"]
     return [
         spec["node"],
@@ -139,12 +177,13 @@ def worker_config(spec, release):
 def worker_argv(release, state, stage, version=None):
     """The two Worker commands, in the forms run against the account on November 29, 2026:
     the upload takes its name from the configuration, the deploy from ``--name``."""
+    require_stage(state, stage)
     spec = state["spec"]
     message = ["--message", spec["kind"] + " release " + spec["expected_commit"][:12]]
     start = [spec["node"], spec["wrangler"], "versions"]
     if stage == "worker-version":
         return [*start, "upload", "--config", str(release / "worker.jsonc"), *message]
-    tool.require(stage == "worker-deploy" and version, "Unknown Worker stage")
+    tool.require(stage in ("worker-deploy", "worker-rollback") and version, "Unknown Worker stage")
     return [*start, "deploy", version + "@100%", "-y", "--name", spec["worker"]["name"], *message]
 
 
@@ -159,13 +198,22 @@ def loaded_library():
     return Path(library.__file__).resolve()
 
 
-def validate_worker(worker, base_release=None):
+def validate_worker(worker, base_release=None, *, mode="both-hosts"):
     """The worker section: which Worker, on which account, replacing which version, and
     whether it already answers the production hostname. When a release is prepared, the
     version is also held against what its base release recorded."""
+    fields = set(WORKER_FIELDS)
+    if mode == "worker-only":
+        fields.add("zone_id")
+        tool.require(isinstance(worker, dict), "Expected a worker section")
+        tool.require(
+            worker.get("serves_production", True) is True, "Worker-only must serve production"
+        )
+        worker.setdefault("serves_production", True)
+        tool.require(site_worker.valid_account(worker.get("zone_id")), "Invalid zone_id")
     tool.require(
-        isinstance(worker, dict) and set(worker) == set(WORKER_FIELDS),
-        "The worker section takes exactly: " + ", ".join(WORKER_FIELDS),
+        isinstance(worker, dict) and set(worker) == fields,
+        "The worker section takes exactly: " + ", ".join(sorted(fields)),
     )
     name = worker["name"]
     tool.require(site_worker.valid_name(name), "Invalid Worker name")
@@ -188,6 +236,9 @@ def validate_worker(worker, base_release=None):
     )
     if base_release is None:
         return
+    if mode == "worker-only":
+        site_worker.worker_base(Path(base_release), worker)
+        return
     previous = Path(base_release) / "worker-deployment.json"
     if previous.is_file():
         earlier = tool.read(previous)
@@ -198,6 +249,14 @@ def validate_worker(worker, base_release=None):
 
 
 def validate_spec(spec):
+    mode, environment = site_worker.release_context(spec)
+    spec = dict(spec)
+    if mode == "both-hosts":
+        spec = {key: value for key, value in spec.items() if key != "release_mode"}
+    else:
+        tool.require(
+            spec.get("environment") == environment, "Worker-only requires environment: production"
+        )
     common = {
         "kind",
         "source",
@@ -213,6 +272,9 @@ def validate_spec(spec):
         "preview_branch",
     }
     kind = spec.get("kind")
+    if mode == "worker-only":
+        common -= {"base_deployment", "preview_branch"}
+        common |= {"release_mode", "environment", "worker", "transition_acceptance"}
     tool.require(kind in ("interface", "catalog"), "Expected interface or catalog release")
     required = common | (
         {"base_commit"} if kind == "interface" else {"run", "export_artwork_source"}
@@ -247,12 +309,13 @@ def validate_spec(spec):
     )
     for name in ("expected_commit", *(["base_commit"] if kind == "interface" else [])):
         tool.require(re.fullmatch(r"[0-9a-f]{40}", spec[name]), "Use a full commit SHA")
-    UUID(spec["base_deployment"])
-    tool.require(
-        re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", spec["preview_branch"])
-        and spec["preview_branch"] != "main",
-        "Preview branch must differ from main",
-    )
+    if mode == "both-hosts":
+        UUID(spec["base_deployment"])
+        tool.require(
+            re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", spec["preview_branch"])
+            and spec["preview_branch"] != "main",
+            "Preview branch must differ from main",
+        )
     for name in ("allow_headers_change", "allow_redirects_change", "allow_invitation_change"):
         tool.require(type(spec.get(name, False)) is bool, "Opt-ins must be JSON booleans")
     for name in (
@@ -265,11 +328,14 @@ def validate_spec(spec):
         "wrangler",
         "run",
         "export_artwork_source",
+        "transition_acceptance",
     ):
         if name in spec:
             spec[name] = str(tool.checked(spec[name]))
     if "worker" in spec:
-        validate_worker(spec["worker"], spec["base_release"])
+        tool.require(isinstance(spec["worker"], dict), "Expected a worker section")
+        spec["worker"] = dict(spec["worker"])
+        validate_worker(spec["worker"], spec["base_release"], mode=mode)
     for name in ("hosting_check", "observed_manifest", "node", "wrangler"):
         tool.require(Path(spec[name]).is_file(), "Missing input: " + name)
     tool.require(digest(spec["wrangler"]) == spec["wrangler_sha256"], "Reviewed Wrangler changed")
@@ -347,11 +413,17 @@ def prepare(spec_path):
             **spec,
         }
     )
+    if spec.get("release_mode") == "worker-only":
+        args.worker = preparation_worker(spec)
     tool.GIT, tool.SOURCE = spec.get("git", "git"), Path(spec["source"])
     (tool if spec["kind"] == "interface" else data).prepare(args)
     prior, _, _, base_analytics = tool.baseline(Path(spec["base_release"]))
     rows, inventory_sha, _, analytics = tool.baseline(release)
     receipt = tool.read(release / "preparation.json")
+    if spec.get("release_mode") == "worker-only":
+        from scripts import worker_release
+
+        worker_release.preparation(sys.modules[__name__], release, spec, receipt)
     tool.require(receipt["inventory_sha256"] == inventory_sha, "Preparation inventory mismatch")
     if worker_hosting is not None:
         # The prepare tool read the same file for its own part, and keeps the whole of it.
@@ -380,7 +452,7 @@ def prepare(spec_path):
     summary["web_analytics"] = analytics
     tool.save(release / "review-summary.json", summary)
     state = {
-        "schema": SCHEMA,
+        "schema": WORKER_ONLY_SCHEMA if spec.get("release_mode") == "worker-only" else SCHEMA,
         "spec": spec,
         "preparation_sha256": digest(release / "preparation.json"),
         "summary_sha256": digest(release / "review-summary.json"),
@@ -395,6 +467,23 @@ def prepare(spec_path):
         state["worker_config_sha256"] = digest(release / "worker.jsonc")
         # What the account showed of the Worker when the release was prepared.
         state["worker_hosting"] = worker_hosting
+    if worker_only(state):
+        # Keep the actual acceptance, not a path that may disappear before retention.
+        (release / "transition-acceptance.json").write_bytes(
+            tool.raw_file(spec["transition_acceptance"])
+        )
+        if spec["kind"] == "catalog":
+            capacity = Path(spec["run"]) / "capacity"
+            (release / "capacity").mkdir()
+            for path in sorted(capacity.iterdir()):
+                tool.require(path.is_file(), "Capacity evidence must be regular files")
+                (release / "capacity" / path.name).write_bytes(tool.raw_file(path))
+            state["capacity_review_sha256"] = digest(release / "capacity/review.json")
+            tool.require(
+                state["capacity_review_sha256"] == receipt["capacity_review_sha256"],
+                "Copied capacity review differs from preparation",
+            )
+            state["capacity_checked_at"] = receipt["capacity_checked_at"]
     tool.save(release / "driver.json", state)
     print(
         json.dumps(
@@ -418,7 +507,11 @@ def prepare(spec_path):
             indent=2,
         )
     )
-    print("Next: review these changes, then request upload-command --stage preview.")
+    print(
+        "Next: review these changes, then request upload-command --stage "
+        + next(iter(stages(state)))
+        + "."
+    )
 
 
 def same_reading(observed, hosting):
@@ -426,13 +519,21 @@ def same_reading(observed, hosting):
     return isinstance(hosting, dict) and all(
         name in observed and observed[name] == hosting.get(name)
         for name in ("observed_at", "account_id", "worker")
+        + (
+            site_worker.CONTEXT_FIELDS
+            if site_worker.WORKER_ONLY_SCHEMA in (observed.get("schema"), hosting.get("schema"))
+            else ()
+        )
     )
 
 
 def load(release):
     release = tool.checked(release)
     state = tool.read(release / "driver.json")
-    tool.require(state.get("schema") == SCHEMA, "Unknown driver receipt")
+    tool.require(
+        state.get("schema") == (WORKER_ONLY_SCHEMA if worker_only(state) else SCHEMA),
+        "Unknown driver receipt",
+    )
     tool.require(state["spec"]["release"] == str(release), "Release moved; review its bindings")
     tool.require(
         digest(release / "preparation.json") == state["preparation_sha256"],
@@ -447,7 +548,18 @@ def load(release):
         worker = state["spec"]["worker"]
         # The base release is not read again here: it was at preparation, and its folder
         # may since have been archived.
-        validate_worker(worker)
+        validate_worker(worker, mode="worker-only" if worker_only(state) else "both-hosts")
+        if worker_only(state):
+            from scripts import worker_release
+
+            worker_release.preparation(
+                sys.modules[__name__],
+                release,
+                state["spec"],
+                tool.read(release / "preparation.json"),
+                retained=True,
+            )
+            worker_release.capacity_binding(sys.modules[__name__], release, state)
         # The section still agrees with what the account showed when the release was
         # prepared, as the preparation receipt keeps it. Its age is not judged here: the
         # production stages read the account again.
@@ -505,7 +617,7 @@ def checked_checks(value, release, stage):
 def serving(state):
     """Whether the Worker, not Pages, answers the production hostname for this release."""
     worker = state["spec"].get("worker")
-    return worker is not None and worker["serves_production"]
+    return worker is not None and (worker_only(state) or worker["serves_production"])
 
 
 def stage_checks(value, release, state, stage):
@@ -524,6 +636,12 @@ def stage_checks(value, release, state, stage):
             "deployment_status" in checks["checks"],
             "Record what wrangler deployments status showed under checks.deployment_status",
         )
+    if worker_only(state):
+        required = ("browser",) if stage == "worker-version" else ("convergence",)
+        tool.require(
+            all(key in checks["checks"] for key in required),
+            "Worker-only checks require browser acceptance or sustained convergence",
+        )
     return checks
 
 
@@ -531,6 +649,7 @@ def receipt_binding(release, state, stage):
     """What a receipt is bound to: the release as prepared and specified, the tools, and
     every record made before the stage. A receipt from another release, stage or state, or
     from before the specification in driver.json was changed, does not match."""
+    require_stage(state, stage)
     bound = {
         "driver.json": digest(release / "driver.json"),
         "preparation_sha256": state["preparation_sha256"],
@@ -539,12 +658,14 @@ def receipt_binding(release, state, stage):
         "node_sha256": state["node_sha256"],
         "wrangler_sha256": state["spec"]["wrangler_sha256"],
     }
-    for name in EARLIER_RECORDS[stage]:
+    for name in stages(state)[stage]:
         bound[name] = digest(release / name)
     return bound
 
 
-def checked_receipt(value, release, state, stage, argv, ran_at, not_before=None):
+def checked_receipt(
+    value, release, state, stage, argv, ran_at, not_before=None, *, bound=None, versions=None
+):
     """A receipt run_release_command wrote for this stage of this release: the driver's own
     command, run to the end and to success on the release's account, in order."""
     tool.require(
@@ -553,7 +674,10 @@ def checked_receipt(value, release, state, stage, argv, ran_at, not_before=None)
         "Run the stage again with the current recorder",
     )
     tool.require(
-        isinstance(value, dict) and value.get("schema") == RECEIPT_SCHEMA, "Not a command receipt"
+        isinstance(value, dict)
+        and value.get("schema")
+        == (WORKER_ONLY_RECEIPT_SCHEMA if worker_only(state) else RECEIPT_SCHEMA),
+        "Not a command receipt",
     )
     tool.require(
         value.get("outcome") == "completed",
@@ -564,7 +688,8 @@ def checked_receipt(value, release, state, stage, argv, ran_at, not_before=None)
         value.get("release") == str(release)
         and value.get("stage") == stage
         and value.get("argv") == argv
-        and value.get("bound") == receipt_binding(release, state, stage),
+        and value.get("bound")
+        == (receipt_binding(release, state, stage) if bound is None else bound),
         "Receipt is for a different command, stage or state of the release",
     )
     tool.require(
@@ -590,14 +715,34 @@ def checked_receipt(value, release, state, stage, argv, ran_at, not_before=None)
         "The command ran before the gate it follows",
     )
     tool.require(isinstance(value.get("observed"), dict), "Receipt lacks what the command reported")
-    if stage in PRODUCTION_STAGES:
+    if worker_only(state):
+        snapshots = sorted(release.glob("command-*.json"))
+        tool.require(
+            [path.name for path in snapshots]
+            == [f"command-{i:04d}.json" for i in range(1, len(snapshots) + 1)]
+            and any(tool.read(path) == value for path in snapshots),
+            "Receipt differs from the retained recorder attempt",
+        )
+        tool.require(
+            value.get("preparation_observed") == state["worker_hosting"],
+            "Receipt preparation observation changed",
+        )
+        site_worker.checked_observation(
+            value["preparation_observed"],
+            state["spec"]["worker"],
+            PRODUCTION_HOST,
+            moment(state["worker_hosting"]["observed_at"]),
+            (state["spec"]["worker"]["base_version"],),
+            site_worker.MAX_CHECK_AGE,
+        )
+    if stage in PRODUCTION_STAGES or stage == "worker-rollback":
         # The account as it was read just before the command ran.
         site_worker.checked_observation(
             value.get("worker_observed"),
             state["spec"]["worker"],
             PRODUCTION_HOST,
             started,
-            expected_versions(release, state, stage),
+            expected_versions(release, state, stage) if versions is None else versions,
             site_worker.MAX_ACTION_AGE,
         )
     else:
@@ -672,7 +817,7 @@ def preview_record(release, state, value=None):
 
 def worker_version_record(release, state, value=None):
     """The recorded Worker version, checked again in full every time it is read."""
-    preview = preview_record(release, state)
+    preview = None if worker_only(state) else preview_record(release, state)
     value = tool.read(release / "worker-version.json") if value is None else value
     command_args = worker_argv(release, state, "worker-version")
     fields = {
@@ -707,7 +852,7 @@ def worker_version_record(release, state, value=None):
         "worker-version",
         command_args,
         value["ran_at"],
-        preview["ran_at"],
+        preview["ran_at"] if preview else None,
     )
     tool.require(
         receipt["observed"].get("worker_version") == value["version_id"],
@@ -743,6 +888,10 @@ def validate_approval(value, state, preview, worker_version=None):
 
 
 def production_gate(release, state):
+    if worker_only(state):
+        from scripts import worker_release
+
+        return worker_release.production_gate(sys.modules[__name__], release, state)
     preview = preview_record(release, state)
     version = worker_version_record(release, state) if "worker" in state["spec"] else None
     gate = tool.read(release / "production-gate.json")
@@ -912,6 +1061,10 @@ def worker_deploy_facts(release, state, pages, version, value):
 
 def worker_deployment_record(release, state, value=None):
     """The recorded Worker deploy, built again and compared every time it is read."""
+    if worker_only(state):
+        from scripts import worker_release
+
+        return worker_release.deployment(sys.modules[__name__], release, state, value)
     worker = state["spec"]["worker"]
     pages = pages_deployment(release, state)
     version = worker_version_record(release, state)
@@ -943,6 +1096,11 @@ def worker_deployment_record(release, state, value=None):
 
 def stage_argv(release, state, stage):
     """The stage's command, once the gates before it hold. Approval is checked separately."""
+    require_stage(state, stage)
+    if worker_only(state):
+        from scripts import worker_release
+
+        return worker_release.stage_argv(sys.modules[__name__], release, state, stage)
     worker = "worker" in state["spec"]
     tool.require(stage in PAGES_STAGES or worker, "This release has no Worker section")
     if stage == "worker-deploy":
@@ -975,9 +1133,21 @@ def not_ahead(value, what):
     )
 
 
-def command(release, stage, approval=None):
+def command(release, stage, approval=None, hosting=None):
     release, state, _, _ = load(release)
     uploader(state)
+    require_stage(state, stage)
+    if worker_only(state):
+        from scripts import worker_release
+
+        return worker_release.command(
+            sys.modules[__name__], release, state, stage, approval, hosting
+        )
+    tool.require(hosting is None, "Only Worker-only recovery command generation takes --hosting")
+    tool.require(
+        approval is None or stage != "worker-deploy",
+        "worker-deploy does not take --approval in both-hosts",
+    )
     worker = "worker" in state["spec"]
     argv = stage_argv(release, state, stage)
     if stage == "production":
@@ -1028,6 +1198,13 @@ def runnable(release, stage, hosting=None, at=None):
     been added, since the release was prepared."""
     release, state, _, _ = load(release)
     uploader(state)
+    require_stage(state, stage)
+    if worker_only(state):
+        from scripts import worker_release
+
+        return worker_release.runnable(
+            sys.modules[__name__], release, state, stage, hosting, at or clock()
+        )
     tool.require(
         "worker" in state["spec"],
         "Only a release with a worker section runs its commands through the recorder",
@@ -1138,6 +1315,22 @@ def record(
     timestamp(ran_at)
     tool.require(bool(released_by.strip()), "Name who ran the upload")
     spec = state["spec"]
+    require_stage(state, stage)
+    if worker_only(state):
+        from scripts import worker_release
+
+        return worker_release.record(
+            sys.modules[__name__],
+            release,
+            state,
+            stage,
+            deployment_id,
+            checks_path,
+            ran_at,
+            released_by,
+            version_id,
+            receipt,
+        )
     tool.require(stage in PAGES_STAGES or "worker" in spec, "This release has no Worker section")
     tool.require(
         (receipt is not None) == ("worker" in spec),
@@ -1232,14 +1425,34 @@ def archived(root):
 
 def retain(release, target, root):
     release, state, _, _ = load(release)
-    pages_deployment(release, state)
+    if not worker_only(state):
+        pages_deployment(release, state)
+    else:
+        from scripts import worker_release
+
+        worker_release.retained_chain(sys.modules[__name__], release, state)
     worker_sha = worker_deployment(release, state)
     target, root = tool.checked(target), tool.checked(root)
     tool.require(
         not target.exists() and not Path(str(target) + ".partial").exists(),
         "Archive destination or partial already exists",
     )
-    tool.require(not (release / "retention.json").exists(), "Retention already recorded")
+    retention_path = release / "retention.json"
+    previous_retention = {}
+    if worker_only(state):
+        retained = worker_release.retentions(sys.modules[__name__], release, state)
+        if retained is not None:
+            tool.require(
+                worker_release.latest_action_sha(sys.modules[__name__], release, state)
+                != retained["latest_action_sha256"],
+                "Retention requires a new recorded recovery action",
+            )
+            previous_retention["previous_retention_sha256"] = digest(
+                worker_release.retention_path(release)
+            )
+        retention_path = worker_release.retention_path(release, new=True)
+    else:
+        tool.require(not retention_path.exists(), "Retention already recorded")
     extras = retention_extras(state)
     for path in [release, *map(Path, extras)]:
         tool.require(path.is_relative_to(root) and path != root, "Retention input outside root")
@@ -1267,11 +1480,16 @@ def retain(release, target, root):
     receipt = json.loads(result.stdout)
     tool.require(receipt["archive_sha256"] == file_digest(target), "Archive digest mismatch")
     tool.save(
-        release / "retention.json",
+        retention_path,
         {
             **receipt,
+            **previous_retention,
             "extras": extras,
-            "deployment_sha256": digest(release / "deployment.json"),
+            **(
+                {"deployment_sha256": digest(release / "deployment.json")}
+                if not worker_only(state)
+                else {}
+            ),
             **({"worker_deployment_sha256": worker_sha} if worker_sha else {}),
         },
     )
@@ -1302,30 +1520,36 @@ def status(release):
     if not (release / "driver.json").exists():
         return {"next_gate": "prepare in a fresh folder", "complete": []}
     release, state, _, _ = load(release)
-    worker = "worker" in state["spec"]
+    if worker_only(state):
+        from scripts import worker_release
+
+        return worker_release.status(sys.modules[__name__], release, state)
     done = ["prepare"]
-    if not (release / "preview-upload.json").exists():
-        return {"complete": done, "next_gate": "preview upload and checks"}
-    preview_record(release, state)
-    done.append("preview upload and checks")
-    if worker:
-        if not (release / "worker-version.json").exists():
-            return {"complete": done, "next_gate": "Worker version upload and checks"}
-        worker_version_record(release, state)
-        done.append("Worker version upload and checks")
-    if not (release / "production-gate.json").exists():
-        return {"complete": done, "next_gate": "Adam's production approval"}
-    production_gate(release, state)
-    done.append("production approval recorded")
-    if not (release / "deployment.json").exists():
-        return {"complete": done, "next_gate": "production upload and checks"}
-    pages_deployment(release, state)
-    done.append("production recorded")
-    if worker:
-        if not (release / "worker-deployment.json").exists():
-            return {"complete": done, "next_gate": "Worker deploy and checks"}
-        worker_deployment_record(release, state)
-        done.append("Worker deploy recorded")
+    labels = {
+        "preview": ("preview upload and checks", "preview upload and checks", preview_record),
+        "worker-version": (
+            "Worker version upload and checks",
+            "Worker version upload and checks",
+            worker_version_record,
+        ),
+        "production": ("production upload and checks", "production recorded", pages_deployment),
+        "worker-deploy": (
+            "Worker deploy and checks",
+            "Worker deploy recorded",
+            worker_deployment_record,
+        ),
+    }
+    for stage in stages(state):
+        if stage == "production":
+            if not (release / "production-gate.json").exists():
+                return {"complete": done, "next_gate": "Adam's production approval"}
+            production_gate(release, state)
+            done.append("production approval recorded")
+        waiting, completed, validator = labels[stage]
+        if not (release / RECORDS[stage]).exists():
+            return {"complete": done, "next_gate": waiting}
+        validator(release, state)
+        done.append(completed)
     if not (release / "retention.json").exists():
         return {"complete": done, "next_gate": "retain"}
     retained = tool.read(release / "retention.json")
@@ -1356,9 +1580,10 @@ def main():
         item = sub.add_parser(name)
         item.add_argument("--release", type=Path, required=True)
         if name in ("upload-command", "record"):
-            item.add_argument("--stage", choices=tuple(RECORDS), required=True)
+            item.add_argument("--stage", choices=ALL_STAGES, required=True)
         if name == "upload-command":
             item.add_argument("--approval", type=Path)
+            item.add_argument("--hosting", type=Path)
         if name == "record":
             for flag in ("checks", "ran-at", "released-by"):
                 item.add_argument("--" + flag, required=True)

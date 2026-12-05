@@ -3,8 +3,9 @@
   python -B -m scripts.run_release_command --release RELEASE --stage STAGE --receipt FILE
       [--hosting HOSTING_CHECK]
 
-``--hosting`` is required for the two stages that change what is published, production and
-worker-deploy: the account read again in the last 15 minutes. Other stages refuse it.
+``--hosting`` is required for stages that change what is published: production,
+worker-deploy and Worker-only worker-rollback. It is an account reading from the
+last 15 minutes. Upload stages refuse it.
 
 For a release whose specification has a ``worker`` section. The command is not taken from
 the caller. The release driver is asked for it at that moment, after it has verified the
@@ -235,8 +236,16 @@ def run(
         "account_source": ACCOUNT_SOURCE,
         "started_at": stamp(started),
     }
+    attempt = None
+    if value["schema"] == driver.WORKER_ONLY_RECEIPT_SCHEMA:
+        # Preserve even an interrupted first deploy inside the retained release. The
+        # caller's receipt remains separate and is never reused by another command.
+        number = len(list(folder.glob("command-*.json"))) + 1
+        attempt = folder / f"command-{number:04d}.json"
     # The receipt exists before anything runs, so no outcome goes unrecorded.
     write(receipt, value, new=True)
+    if attempt is not None:
+        write(attempt, value, new=True)
     clock = time.monotonic()
     lines: list[str] = []
 
@@ -251,6 +260,8 @@ def run(
         )
         try:
             write(receipt, value, new=False)
+            if attempt is not None:
+                write(attempt, value, new=False)
         except OSError:
             status = "" if code is None else " with exit status " + str(code)
             show(
@@ -261,6 +272,11 @@ def run(
             raise
 
     try:
+        if attempt is not None and read_by is not None and driver.clock() > driver.moment(read_by):
+            finish("not-started", None)
+            raise ValueError(
+                "The hosting check is now more than 15 minutes old; read the account again"
+            )
         process = subprocess.Popen(  # noqa: S603 -- the driver's own command, no shell
             plan["argv"],
             cwd=folder,
@@ -320,12 +336,12 @@ def run(
 def main(arguments: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n", 1)[0])
     parser.add_argument("--release", type=Path, required=True)
-    parser.add_argument("--stage", choices=tuple(driver.RECORDS), required=True)
+    parser.add_argument("--stage", choices=driver.ALL_STAGES, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     parser.add_argument(
         "--hosting",
         type=Path,
-        help="production and worker-deploy: a hosting check read in the last 15 minutes",
+        help="traffic-changing stages: a hosting check read in the last 15 minutes",
     )
     args = parser.parse_args(arguments)
     return run(args.release, args.stage, args.receipt, args.hosting)

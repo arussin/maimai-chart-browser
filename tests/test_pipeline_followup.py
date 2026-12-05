@@ -69,7 +69,9 @@ class PipelineFollowupTests(unittest.TestCase):
                 runner = Mock(side_effect=AssertionError("External command forbidden"))
                 with self.assertRaisesRegex(ValueError, "Owner.*requires"):
                     owner.verify_candidate(run)
-                with self.assertRaisesRegex(ValueError, "Owner.*requires"):
+                with self.assertRaisesRegex(
+                    ValueError, "Direct catalog publish and refresh are retired"
+                ):
                     owner.publish_update(run, runner=runner)
                 runner.assert_not_called()
 
@@ -317,19 +319,49 @@ class PipelineFollowupTests(unittest.TestCase):
                         self.prepare()
         self.assertFalse(list((self.store / "runs").glob("*/ready.json")))
 
-    def test_owner_registry_refresh_and_cli_flags(self):
+    def test_owner_registry_prepare_and_cli_flags(self):
         run = self.registry_run(
             preserve_web_analytics=True,
             export_artwork_source=self.export_source,
             release_date="2026-11-22",
         )
-        atomic_json(run / "publication.json", {"run": run.name})
-        atomic_json(self.store / "latest.json", {"run": run.name})
         with patch("socket.socket", side_effect=AssertionError("Network forbidden")):
-            refreshed = owner.refresh_latest(self.store, offline=True, release_date="2026-11-23")
+            refreshed = owner.prepare_update(
+                self.root / "continued-owner-store",
+                run / "browser",
+                previous_public=run / "public",
+                package=run / "package",
+                registry=run / "registry",
+                offline=True,
+                release_date="2026-11-23",
+            )
         self.assertEqual(
             owner.verify_candidate(refreshed)["release_inputs"]["release_date"], "2026-11-23"
         )
+        with patch.object(owner, "prepare_update", return_value=refreshed) as prepare:
+            with contextlib.redirect_stdout(io.StringIO()):
+                owner.main(
+                    [
+                        "prepare",
+                        "--store",
+                        str(self.root / "owner-cli-store"),
+                        "--previous-browser",
+                        str(run / "browser"),
+                        "--previous-public",
+                        str(run / "public"),
+                        "--package",
+                        str(run / "package"),
+                        "--registry",
+                        str(run / "registry"),
+                        "--offline",
+                        "--release-date",
+                        "2026-11-23",
+                    ]
+                )
+            self.assertEqual(prepare.call_args.kwargs["registry"], run / "registry")
+            self.assertEqual(prepare.call_args.kwargs["previous_public"], run / "public")
+            self.assertEqual(prepare.call_args.kwargs["release_date"], "2026-11-23")
+            self.assertTrue(prepare.call_args.kwargs["offline"])
         import argparse
 
         from maimai_intelligence import corpus_cli

@@ -44,6 +44,149 @@ def hosting(**changes):
     return {**value, "worker": {**seen, **changes.get("worker", {})}}
 
 
+def worker_only_check(at=NOON, version=BASE):
+    return {
+        "schema": site_worker.WORKER_ONLY_SCHEMA,
+        "observed_at": site_worker.stamp(at - timedelta(minutes=5)),
+        "environment": "production",
+        "release_mode": "worker-only",
+        "account_id": ACCOUNT,
+        "zone_id": "2" * 32,
+        "zone_name": HOST,
+        "host": HOST,
+        "zone_plan": "Free Website",
+        "capacity_profile": "workers-paid-100000",
+        "live_manifest_sha256": "a" * 64,
+        "worker": {
+            "name": "maimai-party-site",
+            "deployed": [{"version_id": version, "percentage": 100}],
+            "deployed_at": site_worker.stamp(at - timedelta(days=1)),
+            "routes": [HOST + "/*"],
+        },
+    }
+
+
+class WorkerOnlyHosting(unittest.TestCase):
+    def test_closed_production_matrix_and_observation_refusals(self):
+        import copy
+
+        worker = {
+            "name": "maimai-party-site",
+            "account_id": ACCOUNT,
+            "zone_id": "2" * 32,
+            "base_version": BASE,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "hosting.json"
+
+            def validate(value):
+                path.write_text(json.dumps(value), "utf-8")
+                return site_worker.worker_only_hosting(path, worker, NOON)
+
+            self.assertEqual(validate(worker_only_check()), worker_only_check())
+            for changes in (
+                {"zone_plan": "Pro Website"},
+                {"zone_plan": None},
+                {"zone_plan": "unknown"},
+                {"release_mode": "both-hosts"},
+                {"release_mode": None},
+                {"environment": "staging-rehearsal"},
+                {"environment": "unknown"},
+                {"host": "staging.maimai.party"},
+                {"zone_name": "staging.maimai.party"},
+                {"account_id": "3" * 32},
+                {"zone_id": "3" * 32},
+                {"live_manifest_sha256": "bad"},
+                {"capacity_profile": "pages-paid-100000"},
+                {"observed_at": "2026-12-01T11:55:00"},
+                {"observed_at": "2026-12-01T10:59:59Z"},
+                {"observed_at": "2026-12-01T12:00:01Z"},
+                {"project": "maimai-party"},
+                {"uploader": {}},
+                {"evidence": {}},
+            ):
+                field = next(iter(changes))
+                message = (
+                    "fields or schema"
+                    if field in ("project", "uploader", "evidence")
+                    else "Only production"
+                    if field == "environment" or changes.get("release_mode", "") is None
+                    else "timezone"
+                    if field == "observed_at" and changes[field] == "2026-12-01T11:55:00"
+                    else "maximum age"
+                    if field == "observed_at"
+                    else "another account"
+                    if field == "account_id"
+                    else "mode, plan, zone"
+                )
+                with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, message):
+                    validate({**worker_only_check(), **changes})
+            for changes in (
+                {"name": "maimai-party-site-staging"},
+                {"routes": []},
+                {"routes": ["https://maimai.party/*"]},
+                {"routes": ["*.maimai.party/*"]},
+                {"routes": ["maimai.party/part/*"]},
+                {"routes": ["maimai.party/*", "MAIMAI.PARTY/*"]},
+                {
+                    "deployed": [
+                        {"version_id": BASE, "percentage": 50},
+                        {"version_id": OTHER, "percentage": 50},
+                    ]
+                },
+                {"deployed": [{"version_id": OTHER, "percentage": 100}]},
+                {"deployed_at": "2026-12-01T11:56:00Z"},
+                {"deployed_at": "2026-12-01T10:00:00"},
+            ):
+                check = worker_only_check()
+                check["worker"].update(changes)
+                field = next(iter(changes))
+                message = (
+                    "another Worker"
+                    if field == "name"
+                    else "alone at 100%"
+                    if field == "deployed"
+                    else "timezone"
+                    if field == "deployed_at" and changes[field].endswith("00")
+                    else "deployed after"
+                    if field == "deployed_at"
+                    else "not exactly"
+                    if changes["routes"] and changes["routes"] != ["*.maimai.party/*"]
+                    else "has no.*route"
+                )
+                with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, message):
+                    validate(check)
+            for field in site_worker.WORKER_ONLY_FIELDS:
+                check = copy.deepcopy(worker_only_check())
+                del check[field]
+                with (
+                    self.subTest(missing=field),
+                    self.assertRaisesRegex(ValueError, "fields or schema"),
+                ):
+                    validate(check)
+            staging = worker_only_check()
+            staging.update(host="staging.maimai.party", zone_name="staging.maimai.party")
+            staging["worker"].update(
+                name="maimai-party-site-staging", routes=["staging.maimai.party/*"]
+            )
+            path.write_text(json.dumps(staging), "utf-8")
+            with self.assertRaisesRegex(ValueError, "mode, plan, zone"):
+                site_worker.worker_only_hosting(
+                    path, {**worker, "name": "maimai-party-site-staging"}, NOON
+                )
+            self.assertEqual(site_worker.release_context({}), ("both-hosts", "production"))
+            self.assertEqual(len(site_worker.PRODUCTION_MODES), 2)
+            path.write_text(
+                json.dumps(worker_only_check()).replace(
+                    '"zone_plan": "Free Website"',
+                    '"zone_plan": "Pro Website", "zone_plan": "Free Website"',
+                ),
+                "utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "Duplicate contract key"):
+                site_worker.worker_only_hosting(path, worker, NOON)
+
+
 class SiteWorker(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

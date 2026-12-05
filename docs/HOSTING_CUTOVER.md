@@ -262,3 +262,5 @@ put there.
   been tried switched on there.
 - How fast a change reaches every Cloudflare location.
 - Anything about the Worker itself. The comparison tools cover what it serves.
+
+Once the downgrade takes effect, rollback by deleting the route ends; use the explicitly recorded Worker version through the release recorder.

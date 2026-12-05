@@ -20,7 +20,6 @@ from maimai_intelligence.overview_codec import compact_overview
 from maimai_intelligence.registry import read_registry, write_registry
 from maimai_intelligence.registry_catalog import build_registry_package, project_registry
 from maimai_intelligence.snapshots import atomic_json, read_json
-from scripts.update_catalog import refresh_latest
 from tests.mai_notes_fixture import manifest
 from tests.registry_fixture import admit, fixture, official_row
 
@@ -330,13 +329,18 @@ class WaterfallTests(unittest.TestCase):
                 if p.endswith(".json")
             ),
         )
-        publication = {"run": run.name}
-        atomic_json(run / "publication.json", publication)
-        atomic_json(run.parent.parent / "latest.json", publication)
-        with patch("scripts.update_catalog.prepare_update", return_value="prepared") as prepare:
-            self.assertEqual(refresh_latest(run.parent.parent), "prepared")
-            self.assertEqual(prepare.call_args.kwargs["registry"], run / "registry")
-            self.assertEqual(prepare.call_args.kwargs["previous_public"], run / "public")
+        continued = prepare_update(
+            self.root / "continued-updates",
+            run / "browser",
+            previous_public=run / "public",
+            package=run / "package",
+            registry=run / "registry",
+            offline=True,
+        )
+        continued_receipt = verify_candidate(continued)
+        self.assertEqual(continued_receipt["registry_files"], receipt["registry_files"])
+        self.assertEqual(read_json(continued / "changes.json")["removed"], [])
+        self.assertEqual(read_json(continued / "changes.json")["changed"], [])
         self.assertEqual(
             set(receipt["coverage_files"]),
             {
@@ -362,8 +366,6 @@ class WaterfallTests(unittest.TestCase):
         (run / "registry/extra.json").write_text("{}")
         with self.assertRaisesRegex(ValueError, "Candidate changed"):
             verify_candidate(run)
-        with self.assertRaisesRegex(ValueError, "Published registry changed"):
-            refresh_latest(run.parent.parent)
 
     def test_failed_publication_plan_preserves_coverage_and_resumed_batch_replays(self):
         registry, browser, initial = (

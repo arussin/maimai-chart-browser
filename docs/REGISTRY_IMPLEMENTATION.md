@@ -189,7 +189,9 @@ Run the following from the repository with the package installed, or set
    measurements; known chart identities, source metadata and accepted links
    remain. Online preparation also runs the [sustainable source waterfall](CATALOG_WATERFALL.md)
    for metadata and validated supplemental transcriptions. The resulting registry
-   is saved in the run and reused by `update_catalog refresh`. Offline preparation
+   is saved in the run and reused by `update_catalog prepare` with explicit
+   `--registry PREVIOUS_RUN/registry`, `--previous-browser`, `--previous-public`
+   and `--package` inputs in a store without `latest.json`. Offline preparation
    retains the registry unless explicit source replay is requested.
    When the retained package's profiles exactly match the previous published
    profile set, the latest verified published overview is preserved.
