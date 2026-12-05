@@ -83,8 +83,7 @@ class WorkerFlows(unittest.TestCase):
         fixtures.WorkerOnlyPreparation.setUp(self)
         # Only fixture-owned temporary paths bypass repeated Windows redirect probes;
         # file bytes, inventories, archives and subprocess output remain real.
-        self.enterContext(patch.object(tool, "checked", new=lambda p: Path(p).absolute()))
-        self.enterContext(patch.object(data, "checked", new=lambda p: Path(p).absolute()))
+        self.enterContext(fixtures.fixture_files(bypass_paths=True))
         self.enterContext(
             patch.dict(os.environ, PYTHONDONTWRITEBYTECODE="1", GIT_OPTIONAL_LOCKS="0")
         )
@@ -649,17 +648,24 @@ class WorkerFlows(unittest.TestCase):
             path.write_bytes(original)
 
     def test_hosting_path_is_checked_and_recovery_gate_uses_one_time(self):
+        import stat
+        from types import SimpleNamespace
+
         self.forward()
         approval = self.approval("worker-rollback", recovery=True)
         hosting = self.fresh_hosting()
-        original_checked = tool.checked
+        original_lstat = Path.lstat
 
-        def checked(path):
+        def lstat(path):
             if Path(path) == hosting:
-                raise ValueError("Filesystem redirects are not permitted: fixture")
-            return original_checked(path)
+                return SimpleNamespace(st_mode=stat.S_IFLNK)
+            return original_lstat(path)
 
-        with patch.object(tool, "checked", side_effect=checked):
+        with (
+            self.subTest(entry="command"),
+            fixtures.fixture_files(),
+            patch.object(Path, "lstat", autospec=True, side_effect=lstat),
+        ):
             with self.assertRaisesRegex(ValueError, "Filesystem redirects"):
                 driver.command(self.release, "worker-rollback", approval, hosting)
         state = driver.load(self.release)[1]
@@ -674,11 +680,24 @@ class WorkerFlows(unittest.TestCase):
         self.assertEqual(clock.call_count, 1)
         gate = tool.read(self.release / "worker-action-0001-gate.json")
         self.assertEqual(gate["created_at"], site_worker.stamp(edge))
-        with patch.object(tool, "checked", side_effect=checked):
+        with (
+            self.subTest(entry="runnable"),
+            fixtures.fixture_files(),
+            patch.object(Path, "lstat", autospec=True, side_effect=lstat),
+        ):
             with self.assertRaisesRegex(ValueError, "Filesystem redirects"):
                 worker_release.runnable(
                     driver, self.release, state, "worker-rollback", hosting, edge
                 )
+
+    def test_production_specification_date_remains_optional(self):
+        self.prepare()
+        spec = {key: value for key, value in self.spec.items() if key != "release_date"}
+        for date_input in ({}, {"release_date": None}, {"release_date": "2026-12-04"}):
+            with self.subTest(date_input=date_input):
+                result = driver.validate_spec({**spec, **date_input})
+                self.assertEqual("release_date" in result, "release_date" in date_input)
+                self.assertEqual(result.get("release_date"), date_input.get("release_date"))
 
     def test_capacity_time_hash_profile_and_retained_evidence(self):
         from maimai_intelligence import publication_capacity
@@ -1097,7 +1116,6 @@ class WorkerFlows(unittest.TestCase):
     def test_capacity_review_from_real_worker_only_driver_records(self):
         from maimai_intelligence.publication_capacity import read_capacity_review
 
-        self.enterContext(patch.object(tool, "raw_file", new=fixtures.bounded_fixture_file))
         self.forward()
         hosting = self.fresh_hosting()
         review = self.root / "review"

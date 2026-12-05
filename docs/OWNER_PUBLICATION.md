@@ -1160,3 +1160,14 @@ The fixed staging adapter uses the same recorder and recovery sequence, with
 staging baseline validation and approval-bound waivers. Follow
 [Staging rehearsal](STAGING_REHEARSAL.md) for its hosting, evidence and retention
 requirements. Its implementation tests do not establish live rehearsal acceptance.
+
+## Inspection and eventual Pages retirement
+
+The pilot delivery checker accepts repeated `--origin HTTPS_ORIGIN` arguments;
+the older retained-package plus Pages deployment UUID invocation still checks
+the preview and production origins. See [pilot inspection](PILOT_INSPECTION.md)
+for exact analytics normalization and anonymous-request limits. These pilot
+checks do not replace the release driver's full evidence gates.
+
+Keep both-hosts publishing until the downgrade. Once production is permanently
+Worker-only, follow the ordered [Pages retirement checklist](PAGES_REMOVAL.md).

@@ -20,21 +20,9 @@ from scripts import prepare_interface_release as tool
 from scripts import release_driver as driver
 from scripts import run_release_command as runner
 from scripts import site_worker
+from tests.release_file_fixture import fixture_files
 
 NS = 'xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"'
-
-
-def bounded_fixture_file(path, limit=tool.MAX_FILE):
-    """Read real fixture bytes with the same limit, without a 25 MiB tiny-file buffer."""
-    path = tool.checked(path)
-    tool.require(path.is_file(), "Expected a regular file: " + str(path))
-    blocks, size = [], 0
-    with path.open("rb") as stream:
-        while block := stream.read(min(64 * 1024, limit + 1 - size)):
-            blocks.append(block)
-            size += len(block)
-            tool.require(size <= limit, "Input exceeds its read limit: " + str(path))
-    return b"".join(blocks)
 
 
 @cache
@@ -1520,6 +1508,13 @@ class DriverGates(unittest.TestCase):
         self.clock = patch.object(driver, "clock", return_value=noon)
         self.clock.start()
         self.addCleanup(self.clock.stop)
+
+    def test_production_specification_date_remains_optional(self):
+        for date_input in ({}, {"release_date": None}, {"release_date": "2026-12-04"}):
+            with self.subTest(date_input=date_input):
+                result = driver.validate_spec({**self.spec, **date_input})
+                self.assertEqual("release_date" in result, "release_date" in date_input)
+                self.assertEqual(result.get("release_date"), date_input.get("release_date"))
 
     # --- A release that also publishes one Worker version -------------------------------
 
@@ -3376,8 +3371,7 @@ class WorkerOnlyPreparation(unittest.TestCase):
         from tests.test_owner_web_analytics import production_fixture
         from tests.test_staging_site import REPO, committed
 
-        self.enterContext(patch.object(tool, "raw_file", new=bounded_fixture_file))
-        self.enterContext(patch.object(data, "raw_file", new=bounded_fixture_file))
+        self.enterContext(fixture_files())
         # Resolved, because the tools resolve what they are given: where the temporary
         # folder has a short (8.3) name, records would otherwise hold another spelling
         # of the same folder than a subprocess started on it computes.
@@ -3590,8 +3584,7 @@ class WorkerOnlyPreparation(unittest.TestCase):
 
         # These fixture directories are owned by the test; redirect rejection has
         # separate coverage. Keep the four real assemblies and byte comparisons.
-        self.enterContext(patch.object(tool, "checked", new=lambda p: Path(p).absolute()))
-        self.enterContext(patch.object(data, "checked", new=lambda p: Path(p).absolute()))
+        self.enterContext(fixture_files(bypass_paths=True))
         self.assertEqual(tool.DEFAULT_FILES, 20_000)
         self.assertEqual(tool.WORKER_CONFIGURATION_FILES, 2)
         self.enterContext(patch.object(tool, "DEFAULT_FILES", 10))
@@ -4046,7 +4039,7 @@ class WorkerOnlyPreparation(unittest.TestCase):
             *(review.parent / row["path"] for row in tool.read(review)["evidence"].values()),
         ]
         original_lstat = Path.lstat
-        for target in targets:
+        for index, target in enumerate(targets):
             # Preparation resolves the run folder, so on a machine whose temporary
             # folder has a short (8.3) name the same file arrives under another
             # spelling: compare the files, not the spellings.
@@ -4065,7 +4058,11 @@ class WorkerOnlyPreparation(unittest.TestCase):
                 ),
                 self.assertRaisesRegex(ValueError, "Filesystem redirects"),
             ):
-                data.prepare(self.arguments(run=run))
+                data.prepare(
+                    self.arguments(
+                        f"redirect-{index}", run=run, export_artwork_source=self.base / "public"
+                    )
+                )
 
     def test_data_capacity_and_manifest_gates_and_analytics_choices(self):
         from scripts import prepare_data_release as data
@@ -4146,8 +4143,7 @@ class WorkerOnlyPreparation(unittest.TestCase):
     def test_size_count_and_publishability_guards_apply_in_both_modes(self):
         from scripts import prepare_data_release as data
 
-        self.enterContext(patch.object(tool, "checked", new=lambda p: Path(p).absolute()))
-        self.enterContext(patch.object(data, "checked", new=lambda p: Path(p).absolute()))
+        self.enterContext(fixture_files(bypass_paths=True))
         run = self.pipeline()
         context = tool.preparation_hosting(self.arguments(), self.base)
         # Capacity is separately tested with a real >20,002-file base. Isolate the

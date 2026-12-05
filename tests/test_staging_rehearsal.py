@@ -47,8 +47,6 @@ class StagingFlows(unittest.TestCase):
         flows.WorkerFlows.setUp(self)
         self.enterContext(patch.object(staging, "require_own_library", return_value=None))
         self.enterContext(patch.object(staging, "FREE_RESERVE", 0))
-        self.enterContext(patch.object(staging, "raw_file", fixtures.bounded_fixture_file))
-        self.enterContext(patch.object(staging, "checked", lambda p: Path(p).absolute()))
         self.worker["name"] = staging.STAGING_WORKER
         if self._template is not None:
             self.base = self.root / "staging-base"
@@ -332,6 +330,39 @@ class StagingFlows(unittest.TestCase):
         self.prepare("catalog")
         with self.assertRaisesRegex(ValueError, "Missing or unknown release inputs"):
             driver.validate_spec({**self.spec, "release_date": "2026-12-04"})
+
+    def test_interface_requires_specification_date(self):
+        self.prepare()
+        spec = {key: value for key, value in self.spec.items() if key != "release_date"}
+        with (
+            patch.object(staging_rehearsal, "validate_base") as validate_base,
+            self.assertRaisesRegex(ValueError, "Missing or unknown release inputs"),
+        ):
+            driver.validate_spec(spec)
+        validate_base.assert_not_called()
+
+    def test_interface_rejects_invalid_specification_date_before_base_validation(self):
+        self.prepare()
+        for value in (
+            None,
+            "",
+            True,
+            20261204,
+            [],
+            {},
+            "20261204",
+            "2026-2-04",
+            "2026-02-30",
+            "2026-13-04",
+            "2026-12-04T00:00:00Z",
+        ):
+            with (
+                self.subTest(release_date=value),
+                patch.object(staging_rehearsal, "validate_base") as validate_base,
+                self.assertRaises(ValueError),
+            ):
+                driver.validate_spec({**self.spec, "release_date": value})
+            validate_base.assert_not_called()
 
     def catalog_sitemap_difference(self, damage):
         self.prepare("catalog")
@@ -998,12 +1029,14 @@ class StagingFlows(unittest.TestCase):
         args = SimpleNamespace(**self.spec)
         _, browser, receipt = staging.staging_browser(self.spec["staging_browser"])
         name = "media/fictional-export.webp"
-        for index, damage in enumerate(("relative", "redirect", "missing")):
+        # The escaped-path case exercises containment after resolution. Actual
+        # filesystem redirect rejection is exercised separately below.
+        for index, damage in enumerate(("relative", "escaped", "missing")):
             chosen = "../fictional-export.webp" if damage == "relative" else name
             checked = staging.checked
 
             def redirected(path, damage=damage, checked=checked):
-                if damage == "redirect" and Path(path).name == "fictional-export.webp":
+                if damage == "escaped" and Path(path).name == "fictional-export.webp":
                     return self.root / "outside.webp"
                 return checked(path)
 
@@ -1023,6 +1056,43 @@ class StagingFlows(unittest.TestCase):
                 staging.catalog_plan(
                     args, self.base, self.root / f"artwork-{index}", browser, receipt
                 )
+
+    def test_catalog_artwork_refuses_filesystem_redirects(self):
+        import stat
+
+        from maimai_intelligence import export_artwork
+
+        self.prepare("catalog")
+        _, browser, receipt = staging.staging_browser(self.spec["staging_browser"])
+        name = "media/fictional-export.webp"
+        target = Path(self.spec["export_artwork_source"]) / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"fictional artwork")
+        lstat = Path.lstat
+        with (
+            fixtures.fixture_files(),
+            patch.object(
+                export_artwork,
+                "read_export_artwork_manifest",
+                return_value={"assets": {name: {}}},
+            ),
+            patch.object(
+                Path,
+                "lstat",
+                autospec=True,
+                side_effect=lambda path: (
+                    SimpleNamespace(st_mode=stat.S_IFLNK) if path == target else lstat(path)
+                ),
+            ),
+            self.assertRaisesRegex(ValueError, "Filesystem redirects"),
+        ):
+            staging.catalog_plan(
+                SimpleNamespace(**self.spec),
+                self.base,
+                self.root / "redirected-artwork",
+                browser,
+                receipt,
+            )
 
     def test_closed_targets_and_production_route_refusal(self):
         state = self.prepare()

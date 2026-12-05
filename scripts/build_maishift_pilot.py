@@ -87,7 +87,7 @@ def prepare_browser_catalogs(destination):
             pending[path] = part
             parts.append({"path": path, "sha256": digest, "bytes": len(part)})
         startup, derived = progressive_catalog(json.loads(raw), sha)
-        # The rich pilot's index can itself exceed Pages' 25 MiB limit. The
+        # The rich pilot's index can exceed either host's 25 MiB file limit. The
         # existing loader also accepts the complete catalog as bounded parts;
         # use that lossless path instead of trimming mappings or chart evidence.
         if startup and startup["bytes"] > MAX_PUBLIC_FILE_BYTES:

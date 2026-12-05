@@ -80,6 +80,8 @@ jobs:
       - run: npm ci
         working-directory: tests/browser
       - run: node --test scripts/localization_literals.test.mjs
+      - run: node --test scripts/pilot_inspection.test.mjs
+        if: matrix.shard == 1
       - run: node --test scripts/fetch_hosting_cases.test.mjs
         if: matrix.shard == 1
       - run: node scripts/localization_sources.mjs .
