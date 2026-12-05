@@ -110,7 +110,8 @@ class WorkerOnlyHosting(unittest.TestCase):
                     "fields or schema"
                     if field in ("project", "uploader", "evidence")
                     else "Only production"
-                    if field == "environment" or changes.get("release_mode", "") is None
+                    if changes.get("environment") == "unknown"
+                    or changes.get("release_mode", "") is None
                     else "timezone"
                     if field == "observed_at" and changes[field] == "2026-12-01T11:55:00"
                     else "maximum age"
@@ -175,7 +176,7 @@ class WorkerOnlyHosting(unittest.TestCase):
                     path, {**worker, "name": "maimai-party-site-staging"}, NOON
                 )
             self.assertEqual(site_worker.release_context({}), ("both-hosts", "production"))
-            self.assertEqual(len(site_worker.PRODUCTION_MODES), 2)
+            self.assertEqual(len(site_worker.PRODUCTION_MODES), 4)
             path.write_text(
                 json.dumps(worker_only_check()).replace(
                     '"zone_plan": "Free Website"',

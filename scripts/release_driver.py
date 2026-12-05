@@ -89,6 +89,10 @@ def worker_only(state):
     return site_worker.release_context(state["spec"])[0] == "worker-only"
 
 
+def target_host(state):
+    return site_worker.release_host(state["spec"])
+
+
 def stages(state):
     mode, _ = site_worker.release_context(state["spec"])
     return {
@@ -255,7 +259,7 @@ def validate_spec(spec):
         spec = {key: value for key, value in spec.items() if key != "release_mode"}
     else:
         tool.require(
-            spec.get("environment") == environment, "Worker-only requires environment: production"
+            spec.get("environment") == environment, "Worker-only requires an explicit environment"
         )
     common = {
         "kind",
@@ -271,10 +275,14 @@ def validate_spec(spec):
         "wrangler_sha256",
         "preview_branch",
     }
+    staging = environment == "staging-rehearsal"
     kind = spec.get("kind")
     if mode == "worker-only":
         common -= {"base_deployment", "preview_branch"}
         common |= {"release_mode", "environment", "worker", "transition_acceptance"}
+    if staging:
+        common -= {"transition_acceptance"}
+        common |= {"staging_browser", "base_commit", "release_date"}
     tool.require(kind in ("interface", "catalog"), "Expected interface or catalog release")
     required = common | (
         {"base_commit"} if kind == "interface" else {"run", "export_artwork_source"}
@@ -291,6 +299,14 @@ def validate_spec(spec):
         if kind == "interface"
         else {"git"}
     ) | {"worker", "web_analytics_token", "without_web_analytics"}
+    if staging:
+        optional |= {
+            "staging_baseline_checks",
+            "allow_headers_change",
+            "allow_redirects_change",
+            "allow_invitation_change",
+        }
+        optional -= {"web_analytics_token", "without_web_analytics"}
     tool.require(
         required <= spec.keys() <= required | optional, "Missing or unknown release inputs"
     )
@@ -329,13 +345,19 @@ def validate_spec(spec):
         "run",
         "export_artwork_source",
         "transition_acceptance",
+        "staging_browser",
+        "staging_baseline_checks",
     ):
         if name in spec:
             spec[name] = str(tool.checked(spec[name]))
     if "worker" in spec:
         tool.require(isinstance(spec["worker"], dict), "Expected a worker section")
         spec["worker"] = dict(spec["worker"])
-        validate_worker(spec["worker"], spec["base_release"], mode=mode)
+        validate_worker(spec["worker"], None if staging else spec["base_release"], mode=mode)
+        if staging:
+            from scripts import staging_rehearsal
+
+            staging_rehearsal.validate_base(spec)
     for name in ("hosting_check", "observed_manifest", "node", "wrangler"):
         tool.require(Path(spec[name]).is_file(), "Missing input: " + name)
     tool.require(digest(spec["wrangler"]) == spec["wrangler_sha256"], "Reviewed Wrangler changed")
@@ -398,7 +420,7 @@ def prepare(spec_path):
     # checks the Pages part of the same file.
     worker_hosting = (
         site_worker.checked_hosting(
-            Path(spec["hosting_check"]), spec["worker"], PRODUCTION_HOST, clock()
+            Path(spec["hosting_check"]), spec["worker"], site_worker.release_host(spec), clock()
         )
         if "worker" in spec
         else None
@@ -413,12 +435,18 @@ def prepare(spec_path):
             **spec,
         }
     )
-    if spec.get("release_mode") == "worker-only":
+    staging = spec.get("environment") == "staging-rehearsal"
+    if spec.get("release_mode") == "worker-only" and not staging:
         args.worker = preparation_worker(spec)
     tool.GIT, tool.SOURCE = spec.get("git", "git"), Path(spec["source"])
-    (tool if spec["kind"] == "interface" else data).prepare(args)
-    prior, _, _, base_analytics = tool.baseline(Path(spec["base_release"]))
-    rows, inventory_sha, _, analytics = tool.baseline(release)
+    if staging:
+        from scripts import staging_rehearsal
+
+        staging_rehearsal.prepare(args)
+    else:
+        (tool if spec["kind"] == "interface" else data).prepare(args)
+    prior, _, _, base_analytics = tool.baseline(Path(spec["base_release"]), staging=staging)
+    rows, inventory_sha, _, analytics = tool.baseline(release, staging=staging)
     receipt = tool.read(release / "preparation.json")
     if spec.get("release_mode") == "worker-only":
         from scripts import worker_release
@@ -433,7 +461,9 @@ def prepare(spec_path):
             "The hosting check changed while the release was being prepared",
         )
     tool.require("web_analytics" in receipt, "Preparation requires a Web Analytics record")
-    token = tool.analytics_choice(args, Path(spec["base_release"]), base_analytics)
+    token = (
+        None if staging else tool.analytics_choice(args, Path(spec["base_release"]), base_analytics)
+    )
     tool.require(
         analytics["enabled"] == (token is not None)
         and analytics["token_sha256"] == (tool.sha(token.encode()) if token else None),
@@ -467,7 +497,7 @@ def prepare(spec_path):
         state["worker_config_sha256"] = digest(release / "worker.jsonc")
         # What the account showed of the Worker when the release was prepared.
         state["worker_hosting"] = worker_hosting
-    if worker_only(state):
+    if worker_only(state) and not staging:
         # Keep the actual acceptance, not a path that may disappear before retention.
         (release / "transition-acceptance.json").write_bytes(
             tool.raw_file(spec["transition_acceptance"])
@@ -542,7 +572,9 @@ def load(release):
     tool.require(
         digest(release / "review-summary.json") == state["summary_sha256"], "Review summary changed"
     )
-    rows, inventory_sha, manifest, _ = tool.baseline(release)
+    rows, inventory_sha, manifest, _ = tool.baseline(
+        release, staging=state["spec"].get("environment") == "staging-rehearsal"
+    )
     tool.require(inventory_sha == state["inventory_sha256"], "Release inventory changed")
     if "worker" in state["spec"]:
         worker = state["spec"]["worker"]
@@ -577,7 +609,7 @@ def load(release):
         site_worker.checked_observation(
             observed,
             worker,
-            PRODUCTION_HOST,
+            target_host(state),
             moment(observed["observed_at"]),
             (worker["base_version"],),
             site_worker.MAX_CHECK_AGE,
@@ -730,7 +762,7 @@ def checked_receipt(
         site_worker.checked_observation(
             value["preparation_observed"],
             state["spec"]["worker"],
-            PRODUCTION_HOST,
+            target_host(state),
             moment(state["worker_hosting"]["observed_at"]),
             (state["spec"]["worker"]["base_version"],),
             site_worker.MAX_CHECK_AGE,
@@ -740,7 +772,7 @@ def checked_receipt(
         site_worker.checked_observation(
             value.get("worker_observed"),
             state["spec"]["worker"],
-            PRODUCTION_HOST,
+            target_host(state),
             started,
             expected_versions(release, state, stage) if versions is None else versions,
             site_worker.MAX_ACTION_AGE,
@@ -845,6 +877,12 @@ def worker_version_record(release, state, value=None):
     )
     tool.require(named(value["reported_by"]), "Name who ran the upload")
     stage_checks(value["checks"], release, state, "worker-version")
+    if state["spec"].get("environment") == "staging-rehearsal":
+        from scripts import staging_rehearsal
+
+        staging_rehearsal.check_evidence(
+            release, state, value["checks"], "worker-version", value["version_id"]
+        )
     receipt = checked_receipt(
         value["receipt"],
         release,
@@ -1234,7 +1272,7 @@ def runnable(release, stage, hosting=None, at=None):
         observed = site_worker.checked_hosting(
             tool.checked(hosting),
             state["spec"]["worker"],
-            PRODUCTION_HOST,
+            target_host(state),
             at or clock(),
             expected_versions(release, state, stage),
             site_worker.MAX_ACTION_AGE,

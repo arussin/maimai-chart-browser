@@ -1,5 +1,8 @@
 # Owner publication and rollback
 
+For the fixed Access-protected Worker-only rehearsal, use
+[Staging rehearsal](STAGING_REHEARSAL.md). Its evidence never authorizes production.
+
 ## Current production
 
 Since 24 November 2026 production is Pages deployment

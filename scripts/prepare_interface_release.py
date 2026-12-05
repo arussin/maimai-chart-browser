@@ -342,7 +342,8 @@ def preparation_hosting(args, base):
     """Keep legacy preparation unchanged; Worker-only gates apply even without a driver."""
     from scripts import site_worker
 
-    mode, _ = site_worker.release_context(vars(args))
+    mode, environment = site_worker.release_context(vars(args))
+    require(environment == "production", "Only production uses this preparation entry point")
     if mode == "both-hosts":
         require(getattr(args, "base_deployment", None), "both-hosts requires base_deployment")
         require(

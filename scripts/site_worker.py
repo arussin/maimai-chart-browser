@@ -36,6 +36,16 @@ TRANSITION_SCHEMA = "maimai-worker-only-transition-1"
 PRODUCTION_MODES = (
     ("production", "maimai.party", "maimai-party-site", "Pro Website", "both-hosts"),
     ("production", "maimai.party", "maimai-party-site", "Free Website", "worker-only"),
+    *(
+        (
+            "staging-rehearsal",
+            "staging.maimai.party",
+            "maimai-party-site-staging",
+            plan,
+            "worker-only",
+        )
+        for plan in ("Pro Website", "Free Website")
+    ),
 )
 WORKER_ONLY_FIELDS = {
     "schema",
@@ -117,9 +127,18 @@ def release_context(value: dict[str, Any]) -> tuple[str, str]:
     environment = value.get("environment", "production")
     require(
         (environment, mode) in tuple((row[0], row[4]) for row in PRODUCTION_MODES),
-        "Only production both-hosts or worker-only preparation is built",
+        "Only production both-hosts/worker-only or fixed staging worker-only is supported",
     )
     return mode, environment
+
+
+def release_host(value: dict[str, Any]) -> str:
+    _, environment = release_context(value)
+    return "staging.maimai.party" if environment == "staging-rehearsal" else "maimai.party"
+
+
+def zone_name(environment: str, host: str) -> str:
+    return "maimai.party" if environment == "staging-rehearsal" else host
 
 
 def valid_digest(value: object) -> bool:
@@ -162,7 +181,7 @@ def validate_worker_only_hosting(
         mode == "worker-only"
         and (environment, check["host"], worker["name"], check["zone_plan"], mode)
         in PRODUCTION_MODES
-        and check["zone_name"] == check["host"]
+        and check["zone_name"] == zone_name(environment, check["host"])
         and check["zone_id"] == worker["zone_id"]
         and check["capacity_profile"] == "workers-paid-100000"
         and valid_digest(check["live_manifest_sha256"]),
@@ -239,7 +258,9 @@ def production_base(base: Path, preparation: dict, state: dict) -> str:
     return mode
 
 
-def worker_base(base: Path, worker: dict[str, Any]) -> tuple[dict, dict]:
+def worker_base(
+    base: Path, worker: dict[str, Any], *, environment: str = "production"
+) -> tuple[dict, dict]:
     """The existing deployment schema binds the inventory through its command receipt."""
     from scripts.release_files import raw_file
 
@@ -251,7 +272,18 @@ def worker_base(base: Path, worker: dict[str, Any]) -> tuple[dict, dict]:
     preparation, prepared_sha = record("preparation.json")
     state, state_sha = record("driver.json")
     deployment, _ = record("worker-deployment.json")
-    mode = production_base(base, preparation, state)
+    if environment == "staging-rehearsal":
+        require(
+            preparation.get("schema") == "maimai-staging-rehearsal-1"
+            and release_context(preparation) == ("worker-only", environment)
+            and release_context(state.get("spec", {})) == ("worker-only", environment)
+            and deployment.get("environment") == environment,
+            "Staging base records disagree with the rehearsal environment",
+        )
+        mode = "worker-only"
+    else:
+        require(environment == "production", "Unknown base environment")
+        mode = production_base(base, preparation, state)
     worker_identity(preparation, worker)
     require(isinstance(deployment, dict), "Base deployment must be an object")
     section = state.get("spec", {}).get("worker", {})
@@ -305,7 +337,12 @@ def worker_identity(preparation: dict, worker: dict) -> None:
 def transition_acceptance(
     path: Path, base: Path, worker: dict[str, Any], preparation: dict, at: datetime
 ) -> str:
-    from scripts.release_files import checked
+    from scripts.release_files import checked, is_staging_site
+
+    require(
+        preparation.get("environment", "production") == "production" and not is_staging_site(base),
+        "Staging cannot supply production transition evidence",
+    )
 
     value, digest = read_once(path, closed=True)
     require(
@@ -493,7 +530,8 @@ def checked_observation(
             )
             in PRODUCTION_MODES
             and observed.get("release_mode") == "worker-only"
-            and observed.get("host") == host == observed.get("zone_name")
+            and observed.get("host") == host
+            and observed.get("zone_name") == zone_name(observed.get("environment"), host)
             and observed.get("zone_id") == worker.get("zone_id")
             and valid_account(observed.get("zone_id"))
             and observed.get("capacity_profile") == "workers-paid-100000"
@@ -541,6 +579,11 @@ def checked_observation(
         else "The Worker is at neither base_version nor the approved version, alone at 100%",
     )
     routed = serves(seen["routes"], host)
+    if observed.get("environment") == "staging-rehearsal":
+        require(
+            not any(route_reaches(pattern, "maimai.party") for pattern in seen["routes"]),
+            "Staging Worker has a route that reaches production",
+        )
     require(
         routed == worker["serves_production"],
         "The worker section says the Worker "
