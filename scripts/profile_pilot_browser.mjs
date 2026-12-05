@@ -2,11 +2,12 @@
 import {createRequire} from 'node:module';
 import {mkdir,writeFile} from 'node:fs/promises';
 import path from 'node:path';
+import {approvedPilotTarget} from './pilot_inspection.mjs';
 const require=createRequire(path.join(process.env.MAIMAI_NODE_MODULES_ROOT,'tests/browser/package.json'));
 const {chromium}=require('@playwright/test');
 const target=new URL(process.env.PILOT_PROFILE_URL||'https://maimai.party/pilot/maishift/browser/?view=catalog');
 const output=process.env.PILOT_PROFILE_OUTPUT;
-if(!/^C:\\DevCache\\/i.test(output||'')||!(target.hostname==='maimai.party'||target.hostname.endsWith('.maimai-party.pages.dev')||target.hostname==='127.0.0.1'))throw Error('Use an approved pilot URL and DevCache output');
+if(!/^C:\\DevCache\\/i.test(output||'')||!approvedPilotTarget(target))throw Error('Use an approved pilot URL and DevCache output');
 await mkdir(output,{recursive:true});
 const browser=await chromium.launch({headless:true,channel:'chrome'});
 const results=[];

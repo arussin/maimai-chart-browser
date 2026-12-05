@@ -86,9 +86,13 @@ and [code-owner documentation](https://docs.github.com/en/repositories/managing-
 
 The offline release builder and owner instructions are now available in
 [OWNER_PUBLICATION.md](OWNER_PUBLICATION.md). It retains all accepted catalog
-versions in verified pieces that fit static hosting limits. The owner completed
-GitHub and scoped Cloudflare Pages authorization, and the prepared browser is
-live at [maimai.party](https://maimai.party).
+versions in verified pieces that fit static hosting limits. Both-hosts remains
+the production release mode until the downgrade; Worker-only publication uses
+the explicit mode, hosting review and transition acceptance described there.
+The same static browser tree is served at [maimai.party](https://maimai.party).
+Historical Pages authorization is not evidence of current Worker publication
+authority. See the [Pages retirement checklist](PAGES_REMOVAL.md) before removing
+any both-hosts support.
 
 - Confirm access to the existing repository and domain/hosting account. Prepare
   the complete static deployment and owner-only release controls before enabling
