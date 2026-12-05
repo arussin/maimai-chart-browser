@@ -37,6 +37,9 @@ class StagingFlows(unittest.TestCase):
     approval = flows.WorkerFlows.approval
     gate = flows.WorkerFlows.gate
     forward = flows.WorkerFlows.forward
+    fixture_settings = flows.WorkerFlows.fixture_settings
+    prepared_fixture = flows.WorkerFlows.prepared_fixture
+    prepared_flow = flows.WorkerFlows.prepared_flow
     archive_script = flows.WorkerFlows.archive_script
     VERSION = flows.WorkerFlows.VERSION
 
@@ -157,6 +160,10 @@ class StagingFlows(unittest.TestCase):
         self.replace(self.root / "spec.json", spec)
         driver.prepare(self.root / "spec.json")
         return driver.load(self.release)[1]
+
+    def prepared_catalog(self):
+        """Reuse the unchanged catalog only as input to subsequent replan checks."""
+        return self.prepared_fixture("catalog", lambda: self.prepare("catalog"))
 
     def run_stage(self, stage, **kwargs):
         target = kwargs.get("target") or self.VERSION
@@ -287,7 +294,7 @@ class StagingFlows(unittest.TestCase):
         return self.root / name
 
     def test_catalog_new_version_and_multiple_catalog_base(self):
-        self.prepare("catalog")
+        self.prepared_catalog()
         run = self.catalog_candidate(version="fixture-v2")
         before = staging_fixtures.tree(run)
         self.release = self.reprepare_catalog()
@@ -318,7 +325,7 @@ class StagingFlows(unittest.TestCase):
         self.assertEqual(staging_fixtures.tree(next_run), next_before)
 
     def test_catalog_earlier_ready_date(self):
-        self.prepare("catalog")
+        self.prepared_catalog()
         self.catalog_candidate(date="2026-12-03")
         release = self.reprepare_catalog()
         self.assertEqual(
@@ -327,7 +334,7 @@ class StagingFlows(unittest.TestCase):
         )
 
     def test_catalog_rejects_specification_date(self):
-        self.prepare("catalog")
+        self.prepared_catalog()
         with self.assertRaisesRegex(ValueError, "Missing or unknown release inputs"):
             driver.validate_spec({**self.spec, "release_date": "2026-12-04"})
 
@@ -365,7 +372,7 @@ class StagingFlows(unittest.TestCase):
             validate_base.assert_not_called()
 
     def catalog_sitemap_difference(self, damage):
-        self.prepare("catalog")
+        self.prepared_catalog()
         run = Path(self.spec["run"])
         path = run / "public/sitemap-pages.xml"
         raw = path.read_bytes()
@@ -384,7 +391,7 @@ class StagingFlows(unittest.TestCase):
             self.reprepare_catalog()
 
     def test_catalog_added_redirects(self):
-        self.prepare("catalog")
+        self.prepared_catalog()
         run = Path(self.spec["run"])
         changed = (run / "public/_redirects").read_bytes() + b"/songs/invented-old /en/ 301\n"
         release = self.replan_redirects(changed)
@@ -397,7 +404,7 @@ class StagingFlows(unittest.TestCase):
     def test_catalog_existing_export_media_must_match(self):
         from maimai_intelligence import export_artwork, public_release
 
-        self.prepare("catalog")
+        self.prepared_catalog()
         run = Path(self.spec["run"])
         name = "media/fictional-export.webp"
         path = run / "public" / name
@@ -422,7 +429,7 @@ class StagingFlows(unittest.TestCase):
     def test_catalog_refuses_generated_redirect_block(self):
         from maimai_intelligence.hosting_addresses import compose_redirects
 
-        self.prepare("catalog")
+        self.prepared_catalog()
         run = Path(self.spec["run"])
         path = run / "public/_redirects"
         changed = compose_redirects(path.read_text("utf-8"), ["/invented /en/ 301"]).encode()
@@ -514,7 +521,7 @@ class StagingFlows(unittest.TestCase):
         self.assertTrue(tool.is_staging_site(self.release))
 
     def test_manual_waiver_on_second_base_refused(self):
-        self.forward()
+        self.prepared_flow()
         spec = self.next_spec()
         spec["staging_baseline_checks"] = self.spec["staging_baseline_checks"]
         with self.assertRaisesRegex(ValueError, "cannot use the manual baseline waiver"):
@@ -583,7 +590,7 @@ class StagingFlows(unittest.TestCase):
                 )
 
     def later_evidence_refusal(self, stage, consumer, damage):
-        receipt = self.forward(record=False)
+        receipt = self.prepared_flow(record=False)
         target = self.VERSION
         if stage == "worker-rollback":
             self.record("worker-deploy", receipt)
@@ -631,7 +638,7 @@ class StagingFlows(unittest.TestCase):
             staging_rehearsal.validate_base(self.spec)
 
     def base_record_refusal(self, damage):
-        self.forward()
+        self.prepared_flow()
         spec = self.next_spec()
         if damage == "digest":
             path = self.release / "worker-version.json"
@@ -729,21 +736,21 @@ class StagingFlows(unittest.TestCase):
             staging_rehearsal.validate_base(self.spec)
 
     def test_reused_base_rechecks_waivers(self):
-        self.forward()
+        self.prepared_flow()
         spec = self.next_spec()
         self.replace(self.release / "staging-waivers.json", {})
         with self.assertRaisesRegex(ValueError, "waivers changed"):
             staging_rehearsal.validate_base(spec)
 
     def test_reused_base_rechecks_baseline_evidence(self):
-        self.forward()
+        self.prepared_flow()
         spec = self.next_spec()
         (self.release / "staging-baseline-browser").write_bytes(b"changed retained baseline")
         with self.assertRaisesRegex(ValueError, "Retained baseline evidence changed"):
             staging_rehearsal.validate_base(spec)
 
     def reused_evidence_refusal(self, stage):
-        self.forward()
+        self.prepared_flow()
         spec = self.next_spec()
         name = "worker-version.json" if stage == "worker-version" else "worker-deployment.json"
         record = tool.read(self.release / name)
@@ -769,7 +776,7 @@ class StagingFlows(unittest.TestCase):
     def route_refusal(self, consumer):
         self.prepare()
         if consumer == "record":
-            receipt = self.forward(record=False)
+            receipt = self.prepared_flow(record=False)
             value = tool.read(receipt)
             snapshot = next(
                 path
@@ -852,7 +859,7 @@ class StagingFlows(unittest.TestCase):
             driver.validate_spec(spec)
 
     def test_catalog_refuses_policy_optins_and_invalid_commit(self):
-        self.prepare("catalog")
+        self.prepared_catalog()
         for field in ("allow_headers_change", "allow_redirects_change", "allow_invitation_change"):
             with self.subTest(field=field):
                 with self.assertRaisesRegex(ValueError, "Missing or unknown"):
@@ -861,7 +868,7 @@ class StagingFlows(unittest.TestCase):
             driver.validate_spec({**self.spec, "base_commit": "invalid"})
 
     def test_staging_folder_refused_by_production_worker_base(self):
-        self.forward()
+        self.prepared_flow()
         worker = {**self.worker, "name": "maimai-party-site", "base_version": self.VERSION}
         with self.assertRaisesRegex(
             ValueError, "^A Worker-only base must explicitly record its production environment$"
@@ -900,7 +907,7 @@ class StagingFlows(unittest.TestCase):
         return spec
 
     def test_driver_prepare_refuses_rehearsal_base(self):
-        self.forward()
+        self.prepared_flow()
         spec = self.production_spec()
         # Establish that every specification input is admitted with the retained
         # production fixture, then change just the base folder.
@@ -918,7 +925,7 @@ class StagingFlows(unittest.TestCase):
             driver.prepare(path)
 
     def test_production_hosting_cannot_turn_rehearsal_into_capacity(self):
-        self.forward()
+        self.prepared_flow()
         hosting = tool.read(self.fresh_hosting())
         hosting.update(environment="production", host="maimai.party", zone_plan="Free Website")
         hosting["worker"].update(name="maimai-party-site", routes=["maimai.party/*"])
@@ -951,7 +958,7 @@ class StagingFlows(unittest.TestCase):
         )
 
     def test_catalog_plan_refusals(self):
-        self.prepare("catalog")
+        self.prepared_catalog()
         run = Path(self.spec["run"])
         ready_path = run / "ready.json"
         original = tool.read(ready_path)
@@ -975,7 +982,7 @@ class StagingFlows(unittest.TestCase):
         self.replace(ready_path, original)
 
     def test_catalog_replan_refuses_lost_or_changed_candidate_bytes(self):
-        self.prepare("catalog")
+        self.prepared_catalog()
         run = Path(self.spec["run"])
         ready_path = run / "ready.json"
         original = tool.read(ready_path)
@@ -1008,7 +1015,7 @@ class StagingFlows(unittest.TestCase):
         self.replace(ready_path, original)
 
     def test_catalog_keeps_planner_sitemap_dates(self):
-        self.prepare("catalog")
+        self.prepared_catalog()
         spec = {**self.spec, "release": str(self.root / "catalog-dates")}
         self.replace(self.root / "catalog-dates.json", spec)
         with patch.object(
@@ -1025,7 +1032,7 @@ class StagingFlows(unittest.TestCase):
     def test_catalog_artwork_paths_and_completeness(self):
         from maimai_intelligence import export_artwork
 
-        self.prepare("catalog")
+        self.prepared_catalog()
         args = SimpleNamespace(**self.spec)
         _, browser, receipt = staging.staging_browser(self.spec["staging_browser"])
         name = "media/fictional-export.webp"
@@ -1062,7 +1069,7 @@ class StagingFlows(unittest.TestCase):
 
         from maimai_intelligence import export_artwork
 
-        self.prepare("catalog")
+        self.prepared_catalog()
         _, browser, receipt = staging.staging_browser(self.spec["staging_browser"])
         name = "media/fictional-export.webp"
         target = Path(self.spec["export_artwork_source"]) / name
@@ -1153,7 +1160,7 @@ class StagingFlows(unittest.TestCase):
             driver.load(self.release)
 
     def test_failed_deploy_checks_can_roll_back(self):
-        self.forward(record=False)
+        self.prepared_flow(record=False)
         with patch.object(self, "checks") as checks:
             path = self.root / "failed-checks.json"
             self.replace(path, {"passed": False})
@@ -1165,7 +1172,7 @@ class StagingFlows(unittest.TestCase):
         self.run_stage("worker-rollback", target=self.worker["base_version"])
 
     def test_staging_cannot_supply_production_capacity(self):
-        self.forward()
+        self.prepared_flow()
         with (
             patch("runpy.run_path", side_effect=flows.small_capacity_review),
             self.assertRaisesRegex(SystemExit, "Only production can supply capacity evidence"),
@@ -1175,7 +1182,7 @@ class StagingFlows(unittest.TestCase):
             )
 
     def test_staging_cannot_be_the_final_both_hosts_transition(self):
-        self.forward()
+        self.prepared_flow()
         worker = {**self.worker, "base_version": self.VERSION}
         prepared = tool.read(self.release / "preparation.json")
         acceptance = tool.read(self.acceptance)
@@ -1192,7 +1199,7 @@ class StagingFlows(unittest.TestCase):
             )
 
     def test_production_retention_and_approval_reject_staging(self):
-        self.forward()
+        self.prepared_flow()
         driver.retain(self.release, self.root / "retained.zip", self.root)
         state = driver.load(self.release)[1]
         state["spec"]["environment"] = "production"

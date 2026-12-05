@@ -222,8 +222,9 @@ class Closed(io.StringIO):
 
 class Acceptance(unittest.TestCase):
     def setUp(self):
+        self.enterContext(fixture_files())
         self.temp = tempfile.TemporaryDirectory()
-        self.base = Path(self.temp.name)
+        self.base = Path(self.temp.name).resolve()
         self.addCleanup(self.temp.cleanup)
 
     def record(self, assets):
@@ -1465,6 +1466,7 @@ class InvitationAndObservation(unittest.TestCase):
 
 class DriverGates(unittest.TestCase):
     def setUp(self):
+        self.enterContext(fixture_files())
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()

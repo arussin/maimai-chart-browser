@@ -15,6 +15,7 @@ from scripts import prepare_data_release as data
 from scripts import prepare_interface_release as tool
 from scripts import prepare_staging_site as staging
 from tests.release_file_fixture import fixture_files
+from tests.release_fixture_snapshot import FixtureTree, pipeline_public
 from tests.test_staging_site import (
     COMMIT,
     REPO,
@@ -26,34 +27,27 @@ from tests.test_staging_site import (
 
 
 @cache
-def production_fixture_bytes():
+def production_fixture_bytes(web_analytics_token="0" * 32):
     """Build the immutable fixture once; each test still writes its own real files."""
     with tempfile.TemporaryDirectory() as directory:
-        root = Path(directory)
-        production_release(root, web_analytics_token="0" * 32)
-        rows = {
-            path.relative_to(root).as_posix(): path.read_bytes()
-            for path in root.rglob("*")
-            if path.is_file()
-        }
+        root = Path(directory).resolve()
+        production_release(root, web_analytics_token=web_analytics_token)
+        rows = FixtureTree.read(root)
         # A cached template must never carry another test's absolute paths.
         spellings = (str(root), root.as_posix(), str(root).replace("\\", "\\\\"))
-        assert not any(spelling.encode() in raw for raw in rows.values() for spelling in spellings)
+        assert not any(spelling.encode() in raw for _, raw in rows.files for spelling in spellings)
         return rows
 
 
-def production_fixture(root):
-    for name, raw in production_fixture_bytes().items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(raw)
+def production_fixture(root, *, web_analytics_token="0" * 32):
+    production_fixture_bytes(web_analytics_token).restore(root)
     return root / "base"
 
 
 class OwnerWebAnalytics(unittest.TestCase):
     def setUp(self):
         self.enterContext(fixture_files())
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.base = production_fixture(self.root)
         self.enterContext(patch.object(tool, "SOURCE", REPO))
         self.enterContext(patch.object(tool, "git", committed))
@@ -108,7 +102,7 @@ class OwnerWebAnalytics(unittest.TestCase):
         if untagged:
             root = self.root / "legacy"
             root.mkdir()
-            base = production_release(root)
+            base = production_fixture(root, web_analytics_token=None)
             tool.save(base / "preparation.json", {"schema": "legacy"})
         self.base = with_a_retired_page(base, self.root / "retired-base")
         # Exercise both route kinds. These are old pages, not new catalog entries.
@@ -235,12 +229,11 @@ class OwnerWebAnalytics(unittest.TestCase):
         import shutil
 
         shutil.copytree(browser or self.root / "preview", run / "browser")
-        public_release.build_public_release(
+        pipeline_public(
             run / "browser",
+            self.base / "public",
             run / "public",
-            previous_public=self.base / "public",
-            release_date="2026-12-04",
-            preserve_web_analytics=preserve,
+            preserve,
         )
         version = tool.read(run / "public/manifest.json")["default"]
         tool.save(run / "state.json", {"status": "ready"})

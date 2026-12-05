@@ -1,5 +1,6 @@
 """Offline Worker-only driver/recorder flows. All identifiers and approvals are invented."""
 
+import copy
 import json
 import os
 import shutil
@@ -19,6 +20,7 @@ from scripts import release_driver as driver
 from scripts import run_release_command as runner
 from scripts import site_worker, worker_release
 from tests import test_release_tools as fixtures
+from tests.release_fixture_snapshot import FixtureTree
 
 
 def small_capacity_review(path, *, run_name):
@@ -51,34 +53,19 @@ class WorkerFlows(unittest.TestCase):
         cls.addClassCleanup(directory.cleanup)
         cls._fixture_root = Path(directory.name).resolve()
         cls._template = None
+        cls._variants = {}
         fixture = cls()
         try:
             fixture.setUp()
             fixture.prepare()
-            cls._template = {
-                path.relative_to(cls._fixture_root): path.read_bytes()
-                for path in cls._fixture_root.rglob("*")
-                if path.is_file()
-            }
+            cls._template = FixtureTree.read(cls._fixture_root)
+            cls._settings = fixture.fixture_settings()
         finally:
             fixture.doCleanups()
 
     def setUp(self):
         if self._template is not None:
-            directories = {parent for name in self._template for parent in name.parents}
-            for path in sorted(
-                self._fixture_root.rglob("*"), key=lambda p: len(p.parts), reverse=True
-            ):
-                name = path.relative_to(self._fixture_root)
-                if path.is_dir() and name not in directories:
-                    path.rmdir()
-                elif path.is_file() and name not in self._template:
-                    path.unlink()
-            for name, raw in self._template.items():
-                path = self._fixture_root / name
-                if not path.exists() or path.read_bytes() != raw:
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_bytes(raw)
+            self._template.restore(self._fixture_root)
             self._prepared_fixture = True
         fixtures.WorkerOnlyPreparation.setUp(self)
         # Only fixture-owned temporary paths bypass repeated Windows redirect probes;
@@ -263,6 +250,44 @@ class WorkerFlows(unittest.TestCase):
             self.fresh_hosting() if recovery else None,
         )
 
+    def fixture_settings(self):
+        return tool.encoded(
+            {
+                "base": str(self.base),
+                "release": str(self.release),
+                "worker": self.worker,
+                "live": self.live,
+            }
+        )
+
+    def prepared_fixture(self, name, build):
+        # Only reuse setup from the exact original tree and Python settings. A
+        # changed input, another release or a later flow always takes the real path.
+        if (
+            self.fixture_settings() != self._settings
+            or FixtureTree.read(self.root) != self._template
+        ):
+            return build()
+        if name not in self._variants:
+            result = build()
+            self._variants[name] = (
+                FixtureTree.read(self.root),
+                tool.encoded(self.spec),
+                self.live,
+                copy.deepcopy(result),
+            )
+            return result
+        tree, spec, live, result = self._variants[name]
+        tree.restore(self.root)
+        self.spec = json.loads(spec)
+        self.live = live
+        return copy.deepcopy(result)
+
+    def prepared_flow(self, *, record=True):
+        """A real forward flow, shared only as setup for downstream refusal tests."""
+        self.prepare()
+        return self.prepared_fixture(("forward", record), lambda: self.forward(record=record))
+
     def forward(self, kind="interface", *, record=True):
         self.prepare(kind)
         self.run_stage("worker-version")
@@ -305,7 +330,7 @@ class WorkerFlows(unittest.TestCase):
         result = self.archive_script(both)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("schema", json.loads(result.stdout))
-        self.forward()
+        self.prepared_flow()
         result = self.archive_script()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["schema"], "maimai-release-retention-2")
@@ -386,7 +411,7 @@ class WorkerFlows(unittest.TestCase):
             worker_release.first_deploy(self.release)
 
     def test_orphan_deleted_gate_and_rollback_history_are_refused(self):
-        self.forward()
+        self.prepared_flow()
         state = driver.load(self.release)[1]
         orphan = self.release / "worker-action-0001.json"
         self.replace(orphan, {})
@@ -416,7 +441,7 @@ class WorkerFlows(unittest.TestCase):
             self.assertIn(message, result.stderr)
 
     def test_recovered_deployment_rejects_recursive_source(self):
-        self.forward(record=False)
+        self.prepared_flow(record=False)
         self.gate("worker-rollback", recovery=True)
         self.run_stage("worker-rollback", target=self.worker["base_version"])
         self.gate("worker-deploy", recovery=True)
@@ -429,7 +454,7 @@ class WorkerFlows(unittest.TestCase):
             driver.status(self.release)
 
     def test_second_rollback_cannot_hide_its_deleted_gate_and_record(self):
-        self.forward()
+        self.prepared_flow()
         for stage, target in (
             ("worker-rollback", self.worker["base_version"]),
             ("worker-deploy", self.VERSION),
@@ -450,7 +475,7 @@ class WorkerFlows(unittest.TestCase):
         self.assertIn("missing recovery gate", result.stderr)
 
     def test_malformed_recovery_records_raise_value_error(self):
-        self.forward(record=False)
+        self.prepared_flow(record=False)
         state = driver.load(self.release)[1]
         recorded = self.release / "worker-deployment.json"
         for value in (None, 1, [], "invalid"):
@@ -522,7 +547,7 @@ class WorkerFlows(unittest.TestCase):
         self.run_stage("worker-rollback", target=self.worker["base_version"])
 
     def test_every_retention_is_bound_and_requires_new_recovery(self):
-        self.forward()
+        self.prepared_flow()
         first = self.root / "first.zip"
         driver.retain(self.release, first, self.root)
         with self.assertRaisesRegex(ValueError, "new recorded recovery"):
@@ -623,7 +648,7 @@ class WorkerFlows(unittest.TestCase):
             driver.validate_worker(invalid, mode="worker-only")
 
     def test_retained_forward_records_are_revalidated(self):
-        self.forward()
+        self.prepared_flow()
         for name, field, bad, message in (
             ("transition-acceptance.json", "approved_by", "other", "Transition acceptance changed"),
             (
@@ -651,7 +676,7 @@ class WorkerFlows(unittest.TestCase):
         import stat
         from types import SimpleNamespace
 
-        self.forward()
+        self.prepared_flow()
         approval = self.approval("worker-rollback", recovery=True)
         hosting = self.fresh_hosting()
         original_lstat = Path.lstat
@@ -972,7 +997,7 @@ class WorkerFlows(unittest.TestCase):
         self.record("worker-deploy", receipt)
 
     def test_recorded_rollback_rollforward_and_second_rollback(self):
-        self.forward()
+        self.prepared_flow()
         driver.retain(self.release, self.root / "before-recovery.zip", self.root)
         original_retention = (self.release / "retention.json").read_bytes()
         original = (self.release / "worker-deployment.json").read_bytes()
@@ -1010,7 +1035,7 @@ class WorkerFlows(unittest.TestCase):
             driver.retain(self.release, self.root / "rolled-back.zip", self.root)
 
     def test_unrecorded_success_rollback_wrong_target_and_wrong_live(self):
-        self.forward(record=False)
+        self.prepared_flow(record=False)
         self.assertFalse((self.release / "worker-deployment.json").exists())
         path = self.approval("worker-rollback", recovery=True)
         good = tool.read(path)
@@ -1116,7 +1141,7 @@ class WorkerFlows(unittest.TestCase):
     def test_capacity_review_from_real_worker_only_driver_records(self):
         from maimai_intelligence.publication_capacity import read_capacity_review
 
-        self.forward()
+        self.prepared_flow()
         hosting = self.fresh_hosting()
         review = self.root / "review"
         with patch("runpy.run_path", side_effect=small_capacity_review):
@@ -1146,7 +1171,7 @@ class WorkerFlows(unittest.TestCase):
             self.capacity_review(hosting, self.release, self.root / "wrong-mode-review", "--worker")
 
     def test_retained_production_environment_bindings(self):
-        self.forward()
+        self.prepared_flow()
         worker = {**self.worker, "base_version": self.VERSION}
         site_worker.worker_base(self.release, worker)
         original = tool.read(self.release / "worker-deployment.json")
@@ -1165,7 +1190,7 @@ class WorkerFlows(unittest.TestCase):
         self.replace(self.release / "worker-deployment.json", original)
 
     def test_capacity_refuses_nonproduction_deployment_environment(self):
-        self.forward()
+        self.prepared_flow()
         hosting = self.fresh_hosting()
         deployment = tool.read(self.release / "worker-deployment.json")
         deployment["environment"] = "staging-rehearsal"
@@ -1231,7 +1256,7 @@ class WorkerFlows(unittest.TestCase):
             driver.command(self.release, "worker-deploy", path)
 
     def test_production_retention_refuses_staging_environment(self):
-        self.forward()
+        self.prepared_flow()
         driver.retain(self.release, self.root / "retained.zip", self.root)
         path = self.release / "retention.json"
         receipt = tool.read(path)
