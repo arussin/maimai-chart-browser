@@ -1,5 +1,8 @@
 # Owner publication and rollback
 
+For the fixed Access-protected Worker-only rehearsal, use
+[Staging rehearsal](STAGING_REHEARSAL.md). Its evidence never authorizes production.
+
 ## Current production
 
 Since 24 November 2026 production is Pages deployment
@@ -760,7 +763,8 @@ name and price as carried from the owner's records. Direct `update_catalog publi
 and `refresh` are retired for every capacity profile. Use explicit preparation
 inputs in a store without `latest.json`; see [Catalog updates](CATALOG_UPDATES.md).
 Worker-only production now uses the driver/recorder procedure below. Staging
-acceptance remains separate work; this path accepts production only.
+acceptance uses the separate [staging rehearsal procedure](STAGING_REHEARSAL.md);
+production capacity evidence still accepts production only.
 
 Pass the returned review to `plan_release_composition` as capacity, together
 with an explicit aware `capacity_checked_at` from the caller's clock. Pass that
@@ -787,9 +791,9 @@ must carry both fields explicitly. Only these production combinations are permit
 | `production` | `maimai.party` | `maimai-party-site` | `Free Website` | `worker-only` |
 
 Unknown, missing or contradictory plan evidence stops preparation. A failed
-Pages operation never selects another mode. `staging-rehearsal`,
-`staging.maimai.party`, and `maimai-party-site-staging` are refused here;
-the staging adapter and any staging allowances belong to pull request 3.
+Pages operation never selects another mode. The fixed staging row and its
+approval-bound exceptions use [Staging rehearsal](STAGING_REHEARSAL.md); they
+cannot supply production preparation, capacity or transition evidence.
 
 Both-hosts keeps `maimai-hosting-check-1` / `maimai-hosting-check-2` and
 `maimai-interface-release-1` / `maimai-data-release-1`, with no new receipt
@@ -976,8 +980,9 @@ service remain unchanged. This release requires no historical backfill.
 
 The production sequence is `prepare`, `worker-version`, checked version, approval,
 `worker-deploy`, checked deployment, retention. `preview` and `production` are
-refused before producing a command. `staging-rehearsal` is refused everywhere in
-this driver. The both-hosts sequence above remains Pages preview, Worker upload,
+refused before producing a command. The driver also supports the fixed
+[staging rehearsal](STAGING_REHEARSAL.md) through its staging adapter.
+The both-hosts sequence above remains Pages preview, Worker upload,
 approval at `production`, Pages production, Worker deploy, retention; its original
 schemas and command arguments remain unchanged. Both-hosts `worker-deploy` refuses
 `--approval`; it uses the approval already bound to Pages production.
@@ -1151,7 +1156,7 @@ bindings before using it as the next preparation's base. An archived folder may
 be used as a base at a new location, but its old driver commands remain bound to
 the original release location and must not be replayed from the moved copy.
 
-The fixed staging adapter and live rehearsal are not included. They must resolve
-single ownership of `worker.jsonc`, add the staging preparation's hosting binding,
-use staging-aware baseline validation, and scope target/plan/transition allowances
-to staging without opening a production Pro-zone Worker-only path.
+The fixed staging adapter uses the same recorder and recovery sequence, with
+staging baseline validation and approval-bound waivers. Follow
+[Staging rehearsal](STAGING_REHEARSAL.md) for its hosting, evidence and retention
+requirements. Its implementation tests do not establish live rehearsal acceptance.

@@ -86,6 +86,11 @@ class GeneratedWorkerCapacity(unittest.TestCase):
                             )
                             if name == "worker-deployment.json":
                                 value["schema"] = "maimai-worker-deployment-2"
+                                value["environment"] = "production"
+                                value["receipt"].update(
+                                    preparation_observed={"environment": "production"},
+                                    worker_observed={"environment": "production"},
+                                )
                                 upload_sha = tool.sha((live / "worker-version.json").read_bytes())
                                 value["worker_version_sha256"] = upload_sha
                                 value["receipt"]["bound"]["worker-version.json"] = upload_sha

@@ -118,7 +118,7 @@ def main():
                     {
                         "schema": "maimai-release-retention-2",
                         "release_mode": "worker-only",
-                        "environment": "production",
+                        "environment": state["spec"]["environment"],
                         "release_facts": facts,
                         "latest_action_sha256": worker_release.latest_action_sha(
                             driver, release_folder, state

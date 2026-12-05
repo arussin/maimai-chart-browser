@@ -1127,6 +1127,101 @@ class WorkerFlows(unittest.TestCase):
         ):
             self.capacity_review(hosting, self.release, self.root / "wrong-mode-review", "--worker")
 
+    def test_retained_production_environment_bindings(self):
+        self.forward()
+        worker = {**self.worker, "base_version": self.VERSION}
+        site_worker.worker_base(self.release, worker)
+        original = tool.read(self.release / "worker-deployment.json")
+        for location in (None, "preparation_observed", "worker_observed"):
+            for environment in (None, "staging-rehearsal"):
+                with self.subTest(location=location, environment=environment):
+                    changed = json.loads(json.dumps(original))
+                    target = changed if location is None else changed["receipt"][location]
+                    if environment is None:
+                        target.pop("environment")
+                    else:
+                        target["environment"] = environment
+                    self.replace(self.release / "worker-deployment.json", changed)
+                    with self.assertRaisesRegex(ValueError, "require production environment"):
+                        site_worker.worker_base(self.release, worker)
+        self.replace(self.release / "worker-deployment.json", original)
+
+    def test_capacity_refuses_nonproduction_deployment_environment(self):
+        self.forward()
+        hosting = self.fresh_hosting()
+        deployment = tool.read(self.release / "worker-deployment.json")
+        deployment["environment"] = "staging-rehearsal"
+        self.replace(self.release / "worker-deployment.json", deployment)
+        with (
+            patch("runpy.run_path", side_effect=small_capacity_review),
+            self.assertRaisesRegex(SystemExit, "require production environment"),
+        ):
+            self.capacity_review(hosting, self.release, self.root / "bad-env-review", "--worker")
+
+    def test_production_requires_fixed_worker(self):
+        self.prepare()
+        worker = {**self.spec["worker"], "name": "maimai-party-site-staging"}
+        with self.assertRaisesRegex(ValueError, "Production Worker name required"):
+            driver.validate_worker(worker, mode="worker-only")
+
+    def test_production_waivers_refused_individually(self):
+        self.prepare()
+        for key in ("staging_baseline_checks", "staging_browser", "manual-baseline-lineage"):
+            with self.subTest(key=key):
+                spec = {**self.spec, key: str(self.root)}
+                with self.assertRaisesRegex(ValueError, "Missing or unknown"):
+                    driver.validate_spec(spec)
+        spec = dict(self.spec)
+        spec.pop("transition_acceptance")
+        with self.assertRaisesRegex(ValueError, "Missing or unknown"):
+            driver.validate_spec(spec)
+
+    def test_production_pro_hosting_refused(self):
+        self.prepare()
+        hosting = tool.read(self.hosting_path)
+        hosting["zone_plan"] = "Pro Website"
+        self.replace(self.hosting_path, hosting)
+        with self.assertRaisesRegex(ValueError, "mode, plan, zone"):
+            site_worker.worker_only_hosting(self.hosting_path, self.worker, tool.now())
+
+    def test_production_approval_refuses_waiver_hash(self):
+        self.prepare()
+        self.run_stage("worker-version")
+        path = self.approval()
+        approval = tool.read(path)
+        approval["staging_waivers_sha256"] = "a" * 64
+        self.replace(path, approval)
+        with self.assertRaisesRegex(ValueError, "missing or unknown"):
+            driver.command(self.release, "worker-deploy", path)
+
+    def test_production_refuses_manual_lineage_waiver(self):
+        self.prepare()
+        from scripts import staging_rehearsal
+
+        self.replace(self.release / "staging-waivers.json", staging_rehearsal.BASELINE_WAIVER)
+        with self.assertRaisesRegex(ValueError, "Production cannot carry staging waivers"):
+            driver.status(self.release)
+
+    def test_production_approval_refuses_staging_environment(self):
+        self.prepare()
+        self.run_stage("worker-version")
+        path = self.approval()
+        approval = tool.read(path)
+        approval["environment"] = "staging-rehearsal"
+        self.replace(path, approval)
+        with self.assertRaisesRegex(ValueError, "binding changed"):
+            driver.command(self.release, "worker-deploy", path)
+
+    def test_production_retention_refuses_staging_environment(self):
+        self.forward()
+        driver.retain(self.release, self.root / "retained.zip", self.root)
+        path = self.release / "retention.json"
+        receipt = tool.read(path)
+        receipt["environment"] = "staging-rehearsal"
+        self.replace(path, receipt)
+        with self.assertRaisesRegex(ValueError, "Retention binding changed"):
+            driver.status(self.release)
+
     def test_forward_repeat_preserves_first_receipt_and_requires_its_evidence(self):
         first = self.forward(record=False)
         first_bytes = first.read_bytes()

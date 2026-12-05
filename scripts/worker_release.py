@@ -13,11 +13,15 @@ from scripts import site_worker as site
 
 
 def preparation(d, release, spec, value, *, retained=False):
+    staging = spec.get("environment") == "staging-rehearsal"
     expected = "maimai-" + ("interface" if spec["kind"] == "interface" else "data") + "-release-2"
+    if staging:
+        expected = "maimai-staging-rehearsal-1"
     tool.require(
         value.get("schema") == expected
         and value.get("release_mode") == "worker-only"
-        and value.get("environment") == spec.get("environment") == "production"
+        and value.get("environment") == spec.get("environment")
+        and spec.get("environment") in ("production", "staging-rehearsal")
         and value.get("worker") == d.preparation_worker(spec)
         and value.get("base_version") == spec["worker"]["base_version"]
         and value.get("source_commit") == spec["expected_commit"]
@@ -27,6 +31,21 @@ def preparation(d, release, spec, value, *, retained=False):
         and "base_deployment" not in value,
         "Worker-only preparation does not agree with the specification",
     )
+    if staging:
+        from scripts import staging_rehearsal
+
+        # The driver has just verified public/ against the bound inventory. The
+        # assembler established staging policy; recheck its retained bindings here.
+        staging_rehearsal.binding(release, value)
+    else:
+        transition_binding(d, release, spec, value, retained=retained)
+    if spec["kind"] == "interface":
+        tool.require(value.get("base_commit") == spec["base_commit"], "Base commit differs")
+    else:
+        tool.require(value.get("candidate_run") == spec["run"], "Catalog candidate differs")
+
+
+def transition_binding(d, release, spec, value, *, retained):
     acceptance = (
         release / "transition-acceptance.json" if retained else Path(spec["transition_acceptance"])
     )
@@ -34,14 +53,24 @@ def preparation(d, release, spec, value, *, retained=False):
         value.get("transition_acceptance_sha256") == d.digest(acceptance),
         "Transition acceptance changed",
     )
-    if spec["kind"] == "interface":
-        tool.require(value.get("base_commit") == spec["base_commit"], "Base commit differs")
-    else:
-        tool.require(value.get("candidate_run") == spec["run"], "Catalog candidate differs")
 
 
 def capacity_binding(d, release, state):
     prepared = tool.read(release / "preparation.json")
+    if state["spec"].get("environment") == "staging-rehearsal":
+        from scripts import staging_rehearsal
+
+        return staging_rehearsal.binding(release, prepared)
+    tool.require(
+        prepared.get("environment") == "production" and not tool.is_staging_site(release),
+        "Staging cannot supply a production release chain",
+    )
+    tool.require(
+        not (release / "staging-waivers.json").exists()
+        and "staging_waivers_sha256" not in prepared
+        and "staging_baseline_checks_sha256" not in prepared,
+        "Production cannot carry staging waivers or manual baseline lineage",
+    )
     capacity = {}
     if state["spec"]["kind"] == "catalog":
         from maimai_intelligence.publication_capacity import read_capacity_review
@@ -71,7 +100,7 @@ def approval_binding(d, release, state):
     return {
         **capacity_binding(d, release, state),
         "release_mode": "worker-only",
-        "environment": "production",
+        "environment": state["spec"]["environment"],
         "release": str(release),
         "account_id": state["spec"]["worker"]["account_id"],
         "worker": state["spec"]["worker"]["name"],
@@ -82,7 +111,11 @@ def approval_binding(d, release, state):
         "base_version": state["spec"]["worker"]["base_version"],
         "worker_version": d.worker_version_record(release, state)["version_id"],
         "worker_version_sha256": d.digest(release / "worker-version.json"),
-        "transition_acceptance_sha256": prepared["transition_acceptance_sha256"],
+        **(
+            {"transition_acceptance_sha256": prepared["transition_acceptance_sha256"]}
+            if state["spec"]["environment"] == "production"
+            else {}
+        ),
     }
 
 
@@ -127,6 +160,12 @@ def deployment(d, release, state, value=None, *, build=False):
     gate = production_gate(d, release, state)
     worker = state["spec"]["worker"]
     checks = d.stage_checks(value["checks"], release, state, "worker-deploy")
+    if state["spec"].get("environment") == "staging-rehearsal":
+        from scripts import staging_rehearsal
+
+        staging_rehearsal.check_evidence(
+            release, state, checks, "worker-deploy", version["version_id"]
+        )
     recovery = value.get("recovery_record")
     recovery_gate = None
     if recovery is not None:
@@ -178,7 +217,7 @@ def deployment(d, release, state, value=None, *, build=False):
     expected = {
         "schema": "maimai-worker-deployment-2",
         "release_mode": "worker-only",
-        "environment": "production",
+        "environment": state["spec"]["environment"],
         "worker": worker["name"],
         "version_id": version["version_id"],
         "rollback_version": rollback,
@@ -201,7 +240,11 @@ def deployment(d, release, state, value=None, *, build=False):
         "catalog_default": state["verified"]["catalog_default"],
         "next_release_base": str(release),
         "rollback_release": spec["base_release"],
-        "transition_acceptance_sha256": gate["approval"]["transition_acceptance_sha256"],
+        **{
+            key: gate["approval"][key]
+            for key in ("transition_acceptance_sha256", "staging_waivers_sha256")
+            if key in gate["approval"]
+        },
     }
     if spec["kind"] == "catalog":
         expected["catalog"] = {
@@ -297,7 +340,7 @@ def recovery_source(d, release, state, history):
         site.checked_observation(
             receipt.get("worker_observed"),
             state["spec"]["worker"],
-            d.PRODUCTION_HOST,
+            d.target_host(state),
             d.moment(receipt["started_at"]),
             d.expected_versions(release, state, "worker-deploy"),
             site.MAX_ACTION_AGE,
@@ -422,7 +465,7 @@ def actions(d, release, state):
         site.checked_observation(
             observed,
             state["spec"]["worker"],
-            d.PRODUCTION_HOST,
+            d.target_host(state),
             d.moment(gate["created_at"]),
             (current,),
             site.MAX_ACTION_AGE,
@@ -477,6 +520,10 @@ def action_record(d, release, state, path, gate, value, *, build=False):
         "Recovery output has the wrong target or replaced version",
     )
     checks = value["checks"]
+    if state["spec"].get("environment") == "staging-rehearsal":
+        from scripts import staging_rehearsal
+
+        staging_rehearsal.check_evidence(release, state, checks, gate["stage"], target)
     # Rollback content is the retained base, not the candidate's manifest.
     if gate["stage"] == "worker-rollback":
         manifest = gate["approval"]["target_manifest_sha256"]
@@ -504,7 +551,7 @@ def action_record(d, release, state, path, gate, value, *, build=False):
     expected = {
         "schema": "maimai-worker-action-1",
         "release_mode": "worker-only",
-        "environment": "production",
+        "environment": state["spec"]["environment"],
         "number": gate["number"],
         "stage": gate["stage"],
         "version_id": target,
@@ -568,7 +615,7 @@ def command(d, release, state, stage, approval, hosting):
             seen = site.checked_hosting(
                 tool.checked(hosting),
                 state["spec"]["worker"],
-                d.PRODUCTION_HOST,
+                d.target_host(state),
                 now,
                 (current,),
                 site.MAX_ACTION_AGE,
@@ -662,7 +709,7 @@ def runnable(d, release, state, stage, hosting, at):
         observed = site.checked_hosting(
             tool.checked(hosting),
             state["spec"]["worker"],
-            d.PRODUCTION_HOST,
+            d.target_host(state),
             at,
             versions,
             site.MAX_ACTION_AGE,
@@ -795,7 +842,7 @@ def retentions(d, release, state):
             isinstance(value, dict)
             and value.get("schema") == "maimai-release-retention-2"
             and value.get("release_mode") == "worker-only"
-            and value.get("environment") == "production"
+            and value.get("environment") == state["spec"]["environment"]
             and value.get("worker_deployment_sha256")
             == d.digest(release / "worker-deployment.json")
             and value.get("release_facts") == facts
@@ -850,6 +897,12 @@ def status(d, release, state):
         return {"complete": done, "next_gate": "retain"}
     if value.get("latest_action_sha256") != latest_action_sha(d, release, state):
         return {"complete": done, "next_gate": "retain"}
+    if state["spec"].get("environment") == "staging-rehearsal":
+        return {
+            "complete": [*done, "retained archive verified"],
+            "next_gate": "record staging rehearsal results; no production evidence",
+            "records": ["docs/STAGING_REHEARSAL.md"],
+        }
     return {
         "complete": [*done, "retained archive verified"],
         "next_gate": "update production record and WORKSPACE-RETENTION.md",

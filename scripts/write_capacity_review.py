@@ -184,6 +184,8 @@ def worker_review():
     the live release folder records that version as the deploy of a release with more
     files than the default allows. Schema 2 remains independent of the zone plan;
     schema 3 must satisfy its production Free-zone contract. Neither reads Pages."""
+    if hosting.get("environment", "production") == "staging-rehearsal":
+        raise SystemExit("Only production can supply capacity evidence; staging is refused")
     if hosting.get("schema") not in ("maimai-hosting-check-2", "maimai-hosting-check-3"):
         raise SystemExit(
             "The Worker's review needs maimai-hosting-check-2 or maimai-hosting-check-3"
@@ -347,6 +349,7 @@ def worker_review():
         raise SystemExit("The live release does not demonstrate capacity above the default")
 
     try:
+        site_worker.production_deployment(deployment)
         mode = site_worker.production_base(Path(live_release), preparation, state)
         site_worker.worker_identity(
             preparation,

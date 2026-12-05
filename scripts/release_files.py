@@ -60,4 +60,7 @@ def is_staging_site(base):
     if not record.exists() and not record.is_symlink():
         return False
     value = read(record)
-    return isinstance(value, dict) and value.get("schema") == STAGING_SITE_SCHEMA
+    return isinstance(value, dict) and (
+        value.get("schema") in (STAGING_SITE_SCHEMA, "maimai-staging-rehearsal-1")
+        or value.get("environment") == "staging-rehearsal"
+    )
