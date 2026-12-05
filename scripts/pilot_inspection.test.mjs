@@ -45,16 +45,109 @@ test('profile allowlist adds exactly the staging hostname and refuses embedded c
   }
 });
 
-test('only the documented Pages block and exact generated build tag are excluded', () => {
-  for (const [tag, form] of [[pages, 'pages'], [build, 'build']]) {
-    const result = compare(page(tag));
-    assert.equal(result.verified, true);
-    assert.deepEqual(result.analyticsFormsExcluded, [form]);
-    assert.equal(result.analyticsBlocksExcluded, 1);
-  }
+test('only an approved Pages block on an untagged retained page is excluded', () => {
+  const result = compare(page(pages));
+  assert.equal(result.verified, true);
+  assert.deepEqual(result.analyticsFormsExcluded, ['pages']);
+  assert.equal(result.analyticsBlocksExcluded, 1);
+  assert.equal(result.retainedHasBuildTag, false);
+  assert.equal(result.sha256, sha(page('')));
+  assert.equal(result.expected, sha(page('')));
   assert.equal(compare(page('')).verified, true);
-  assert.equal(compare(page(build), page(build)).verified, true);
-  assert.equal(compare(page(pages.replaceAll("'", '"'))).verified, true);
+  assert.equal(compare(page(build)).verified, false);
+  assert.equal(compare(page(pages + pages)).verified, false);
+  // Change only the src quote delimiters; replacing every quote makes invalid JSON/HTML.
+  assert.equal(compare(page(pages.replace("src='https://static.cloudflareinsights.com/beacon.min.js'",
+    'src="https://static.cloudflareinsights.com/beacon.min.js"'))).verified, true);
+});
+
+test('retained build tags remain at their exact byte offsets and are never excluded', () => {
+  const retained = page(build);
+  const result = compare(retained, retained);
+  assert.equal(result.verified, true);
+  assert.equal(result.retainedHasBuildTag, true);
+  assert.equal(result.analyticsBlocksExcluded, 0);
+  assert.deepEqual(result.analyticsFormsExcluded, []);
+  assert.equal(result.sha256, sha(retained));
+  assert.equal(result.expected, sha(retained));
+  assert.doesNotMatch(JSON.stringify(result), new RegExp(token + '|<script'));
+  for (const moved of [`${build}<html><body>曲</body></html>`,
+    `<html>${build}<body>曲</body></html>`, `<html><body>${build}曲</body></html>`]) {
+    assert.equal(compare(Buffer.from(moved), retained).verified, false);
+  }
+  assert.equal(compare(page(build + pages), retained).verified, false);
+  assert.equal(compare(page(build + build), page(build + build)).verified, false);
+  assert.deepEqual(withoutInspectionAnalytics(retained).bytes, retained);
+});
+
+test('Pages attribute bypasses stay in the bytes and fail comparison', () => {
+  const wrap = script => `<!-- Cloudflare Pages Analytics -->${script}<!-- Cloudflare Pages Analytics -->`;
+  for (const script of [
+    `<script src="https://evil.example/a.js" data-x="src='https://static.cloudflareinsights.com/beacon.min.js'"></script>`,
+    build.replace(' defer ', ' defer src="https://evil.example/a.js" '),
+    build.replace(' defer ', ' defer SRC="https://static.cloudflareinsights.com/beacon.min.js" '),
+    build.replace(' defer ', ' defer onload="alert(1)" '),
+    build.replace(' defer ', ' defer onerror=alert(1) '),
+    build.replace("beacon.min.js'", 'beacon.min.js"'),
+    build.replace('<script ', '<script-x '),
+    build.replace(' defer ', ' defer extra '),
+    build.replace(' defer ', ' '),
+    build.replace(' defer ', ' defer="" '),
+    build.replace(' defer ', ' defer\u00a0'),
+    build.replace(' defer ', ' defer\x00'),
+    build.replace('</script>', 'alert(1)</script>'),
+    build.replace('beacon.min.js', 'beacon.min.js?x=1'),
+    build.replace(token, token.toUpperCase()),
+    build.replace(token, token + '\\n'),
+    build.replace(`{"token": "${token}"}`, `{"token":"${token}","token":"${token}"}`),
+    build.replace(`{"token": "${token}"}`, `{"token":"${token}","extra":true}`),
+    build.replace(`"${token}"`, '123'),
+    build.replace('{"token": ', '{"other": '),
+    build.replace('{"token": ', '{"token": invalid '),
+  ]) {
+    const received = page(wrap(script));
+    assert.equal(compare(received).verified, false, script);
+    assert.deepEqual(withoutInspectionAnalytics(received).bytes, received, script);
+  }
+  for (const script of [build.replace('{"token": ', '{"token":'),
+    `<script data-cf-beacon='{"token":"${token}"}' src="https://static.cloudflareinsights.com/beacon.min.js" defer ></script>`,
+    build.replace('"token"', '"to\\u006ben"')]) {
+    assert.equal(compare(page(wrap(script))).verified, true, script);
+  }
+});
+
+test('preview hosts require one ASCII DNS label of at most 63 characters', () => {
+  for (const label of ['a', '0', 'preview-1', 'a'.repeat(63)]) {
+    const origin = `https://${label}.maimai-party.pages.dev`;
+    assert.equal(approvedPilotTarget(new URL(origin)), true, origin);
+    assert.deepEqual(deliveryArguments([root, '--origin', origin]).origins, [origin]);
+  }
+  for (const label of ['', 'a.b', '-a', 'a-', 'foo_bar', 'a'.repeat(64)]) {
+    const origin = `https://${label}.maimai-party.pages.dev`;
+    assert.equal(approvedPilotTarget(new URL(origin)), false, origin);
+    assert.throws(() => deliveryArguments([root, '--origin', origin]), origin);
+  }
+});
+
+test('profile remote targets require HTTPS without a nondefault port; loopback permits HTTP(S)', () => {
+  for (const host of ['maimai.party', 'staging.maimai.party', 'preview.maimai-party.pages.dev']) {
+    for (const url of [`http://${host}/`, `ftp://${host}/`, `https://${host}:8443/`]) {
+      assert.equal(approvedPilotTarget(new URL(url)), false, url);
+    }
+  }
+  for (const url of ['http://127.0.0.1/', 'https://127.0.0.1/', 'http://127.0.0.1:8123/',
+    'https://127.0.0.1:8443/']) assert.equal(approvedPilotTarget(new URL(url)), true, url);
+  for (const url of ['ftp://127.0.0.1/', 'ws://127.0.0.1/', 'http://user:pass@127.0.0.1/']) {
+    assert.equal(approvedPilotTarget(new URL(url)), false, url);
+  }
+});
+
+test('legacy deployment UUID requires lowercase hexadecimal and exact groups', () => {
+  for (const deployment of ['________-89ab-cdef-0123-456789abcdef',
+    'ABCDEF01-89ab-cdef-0123-456789abcdef', '01234567-89abcdef-0123-4567-89abcdef',
+    '01234567----------------------------', '01234567-89ab-cdef-0123-456789abcdef\n']) {
+    assert.throws(() => deliveryArguments([root, deployment]), deployment);
+  }
 });
 
 test('all other byte changes, duplicate tags, missing retained tags and inventory drift fail', () => {

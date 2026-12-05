@@ -1,20 +1,24 @@
 // Pure inspection helpers. Importing this module never opens a browser or a socket.
 import {createHash} from 'node:crypto';
 
-const PAGES = /<!-- Cloudflare Pages Analytics --><script\b[^>]*src=['"]https:\/\/static\.cloudflareinsights\.com\/beacon\.min\.js['"][^>]*><\/script><!-- Cloudflare Pages Analytics -->/g;
+const PAGES = /<!-- Cloudflare Pages Analytics --><script(?=[\t\n\f\r ])((?:[^"'<>]|"[^"]*"|'[^']*')*)><\/script><!-- Cloudflare Pages Analytics -->/g;
 const BUILT = /<script defer src='https:\/\/static\.cloudflareinsights\.com\/beacon\.min\.js' data-cf-beacon='\{"token": "[0-9a-f]{32}"\}'><\/script>/g;
+const PREVIEW_HOST = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.maimai-party\.pages\.dev$/;
+const BEACON = 'https://static.cloudflareinsights.com/beacon.min.js';
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 
 export function approvedPilotTarget(target) {
-  return !target.username && !target.password && (
+  if (target.username || target.password) return false;
+  if (target.hostname === '127.0.0.1') return ['http:', 'https:'].includes(target.protocol);
+  return target.protocol === 'https:' && !target.port && (
     target.hostname === 'maimai.party' || target.hostname === 'staging.maimai.party' ||
-    target.hostname.endsWith('.maimai-party.pages.dev') || target.hostname === '127.0.0.1');
+    PREVIEW_HOST.test(target.hostname));
 }
 
 export function deliveryArguments(args) {
   const [root, ...rest] = args;
   if (!/^C:\\DevCache\\/i.test(root || '')) throw Error('Expected retained DevCache package');
-  if (rest.length === 1 && /^\w{8}-[a-f0-9-]{27}$/.test(rest[0])) {
+  if (rest.length === 1 && rest[0].length === 36 && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(rest[0])) {
     return {root, deployment: rest[0], origins: [
       'https://' + rest[0].slice(0, 8) + '.maimai-party.pages.dev', 'https://maimai.party']};
   }
@@ -33,28 +37,53 @@ export function deliveryArguments(args) {
   return {root, deployment: null, origins};
 }
 
-export function withoutInspectionAnalytics(bytes) {
-  const tags = [];
-  // Latin-1 preserves every original byte, including invalid UTF-8. No HTML reserialization.
-  let text = bytes.toString('latin1');
-  for (const [form, pattern] of [['pages', PAGES], ['build', BUILT]]) {
-    text = text.replace(pattern, tag => { tags.push({form, tag}); return ''; });
+function approvedPagesAttributes(source) {
+  if (/[^\t\n\f\r\x20-\x7e]/.test(source)) return false;
+  const attribute = /[\t\n\f\r ]+([a-zA-Z_:][a-zA-Z0-9_:.-]*)(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"([^"]*)"|'([^']*)'))?/y;
+  const attrs = new Map();
+  let offset = 0;
+  while (offset < source.length) {
+    if (/^[\t\n\f\r ]*$/.test(source.slice(offset))) break;
+    attribute.lastIndex = offset;
+    const match = attribute.exec(source);
+    if (!match) return false;
+    const name = match[1].toLowerCase();
+    if (attrs.has(name)) return false;
+    attrs.set(name, match[2] ?? match[3] ?? null);
+    offset = attribute.lastIndex;
   }
-  return {bytes: Buffer.from(text, 'latin1'), tags};
+  // Mirror web_analytics.approved_attributes, including duplicate JSON key refusal.
+  if (attrs.size !== 3 || !attrs.has('defer') || attrs.get('defer') !== null ||
+      attrs.get('src') !== BEACON || typeof attrs.get('data-cf-beacon') !== 'string') return false;
+  // Exactly one JSON string pair: JSON.parse alone would silently accept duplicate keys.
+  const pair = /^[\t\n\r ]*\{[\t\n\r ]*("(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*")[\t\n\r ]*:[\t\n\r ]*("(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*")[\t\n\r ]*\}[\t\n\r ]*$/.exec(attrs.get('data-cf-beacon'));
+  if (!pair || JSON.parse(pair[1]) !== 'token') return false;
+  const token = JSON.parse(pair[2]);
+  return token.length === 32 && /^[0-9a-f]{32}$/.test(token);
+}
+
+export function withoutInspectionAnalytics(bytes) {
+  let pagesBlocks = 0;
+  // Latin-1 preserves every original byte, including invalid UTF-8. No HTML reserialization.
+  const text = bytes.toString('latin1').replace(PAGES, (tag, attributes) => {
+    if (!approvedPagesAttributes(attributes)) return tag;
+    pagesBlocks += 1;
+    return '';
+  });
+  return {bytes: Buffer.from(text, 'latin1'), pagesBlocks};
 }
 
 export function compareDeliveryBytes(received, retained, inventoryHash, html) {
-  const actual = html ? withoutInspectionAnalytics(received) : {bytes: received, tags: []};
-  const expected = html ? withoutInspectionAnalytics(retained) : {bytes: retained, tags: []};
-  // A retained tag is part of the release contract: missing/changed tags must fail too.
-  const retainedTagMatches = !expected.tags.length ||
-    (actual.tags.length === 1 && actual.tags[0].tag === expected.tags[0].tag);
+  const actual = html ? withoutInspectionAnalytics(received) : {bytes: received, pagesBlocks: 0};
+  const buildTags = html ? [...retained.toString('latin1').matchAll(BUILT)].length : 0;
+  const retainedVerified = sha(retained) === inventoryHash;
   return {
-    sha256: sha(actual.bytes), expected: sha(expected.bytes),
-    retainedVerified: sha(retained) === inventoryHash,
-    analyticsBlocksExcluded: actual.tags.length,
-    analyticsFormsExcluded: actual.tags.map(item => item.form),
-    verified: sha(retained) === inventoryHash && actual.tags.length <= 1 &&
-      expected.tags.length <= 1 && retainedTagMatches && actual.bytes.equals(expected.bytes),
+    sha256: sha(actual.bytes), expected: sha(retained),
+    retainedVerified,
+    retainedHasBuildTag: buildTags > 0,
+    analyticsBlocksExcluded: actual.pagesBlocks,
+    analyticsFormsExcluded: Array(actual.pagesBlocks).fill('pages'),
+    verified: retainedVerified && buildTags <= 1 && actual.pagesBlocks <= (buildTags ? 0 : 1) &&
+      actual.bytes.equals(retained),
   };
 }
