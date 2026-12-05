@@ -218,6 +218,37 @@ test('POST service spellings and ambiguous paths are refused at every decoding l
   }
 });
 
+test('POST allows only the exact top-level .well-known folder at every decoding layer', () => {
+  for (const path of [
+    '/.well-known/security.txt', '/.well-known/a/x', '/.well-known//x',
+    '/.well-known/api', '/.well-known/cdn-cgi/rum', '/.well-known/__usage',
+    '/%2Ewell-known/x', '/%252ewell-known/x', '/%2Ewell%2Dknown/x',
+    '/.well-known/%E6%9B%B2',
+  ]) {
+    assert.doesNotThrow(() => validateCases([one('post', path, { method: 'POST' })]), path);
+  }
+  for (const path of [
+    '/.', '/..', '/.well-known', '/.well-known/', '/.well-known//',
+    '/a/.well-known/x', '/.well-known/.well-known/x',
+    '/.Well-known/x', '/.WELL-KNOWN/x', '/.well-known./x', '/.well-known /x',
+    '/..well-known/x', '/.other/x', '/well-known./x', '/ well-known/x',
+    '/.well-known/.', '/.well-known/..', '/.well-known/../api',
+    '/.well-known/.file', '/.well-known/file.', '/.well-known/ file', '/.well-known/file ',
+    '/.well-known%2e/x', '/.well-known/%2efile',
+    '/%EF%BC%8Ewell-known/x', '/.well-known/%EF%BC%8E/x',
+    '/.well-known/%EF%BC%8E%EF%BC%8E/api', '/.well-known/%EF%BD%81',
+    '/.well-known/%C2%A0x', '/.well-known/x%C2%A0',
+  ]) {
+    const encoded = path.replace(/[. ]/g, (character) => character === '.' ? '%2E' : '%20');
+    for (const spelling of new Set([path, encoded, encoded.replaceAll('%', '%25')])) {
+      assert.throws(() => validateCases([one('post', spelling, { method: 'POST' })]),
+        /POST path|plain request path/, spelling);
+    }
+  }
+  // A leading dot must already form the exact exception at this decoding layer.
+  assert.throws(() => validateCases([one('post', '/.well%2Dknown/x', { method: 'POST' })]), /POST path/);
+});
+
 test('every method refuses raw fragments while read queries remain allowed', () => {
   for (const method of ['GET', 'HEAD', 'POST']) {
     for (const path of ['/#/api', '/static#fragment', '/static#']) {

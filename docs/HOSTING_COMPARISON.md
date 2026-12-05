@@ -10,6 +10,9 @@ redirect, and every request carries the client name
 `Maimai-Verification/1 (hosting comparison)`, which the traffic policy leaves out of visit
 counts. A case file is checked before the first request: no other method, no header beyond
 `Accept-Encoding` and `Range`, and no `POST` to `/api/`, `/__…` or `/cdn-cgi/` can be sent.
+A permalink slug entered by hand that is not in NFKC form would be accepted by the
+ledger check and refused by the comparison fetcher, which stops the case file;
+generated slugs cannot be non-NFKC.
 
 ## What is generated from the release
 

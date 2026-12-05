@@ -155,9 +155,11 @@ function postPath(path, where) {
   for (;;) {
     const normalized = path.normalize('NFKC');
     for (const candidate of [path, normalized]) {
+      const segments = candidate.split('/');
       if (/%(?:2f|5c)/i.test(candidate) || /[\\;?#\x00-\x1f\x7f-\x9f]/.test(candidate) ||
           /(?:^|\/)\.{1,2}(?:\/|$)/.test(candidate) ||
-          candidate.split('/').some((segment) => /^[.\s]|[.\s]$/u.test(segment))) {
+          segments.some((segment, index) => /^[.\s]|[.\s]$/u.test(segment) &&
+            !(segment === '.well-known' && index === 1 && segments.slice(2).some(Boolean)))) {
         throw new Error(`Unsafe POST path in ${where}`);
       }
       if (SERVICE_PATH.test(candidate)) throw new Error(`POST to a service address in ${where}`);

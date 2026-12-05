@@ -266,8 +266,16 @@ class HeaderRuleTests(unittest.TestCase):
 class CaseGenerationTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "Node is required for the fetcher contract")
     def test_generated_cases_pass_fetcher_validation_unchanged(self):
-        document = cases_for(release())
+        files = release()
+        files[".well-known/security.txt"] = b"Contact: mailto:security@example.invalid\n"
+        document = cases_for(files)
         self.assertTrue(any(row["method"] == "POST" for row in document["cases"]))
+        self.assertTrue(
+            any(
+                row["method"] == "POST" and row["path"] == "/.well-known/security.txt"
+                for row in document["cases"]
+            )
+        )
         for row in document["cases"]:
             self.assertNotIn("#", row["path"])
             if row["method"] == "POST":
