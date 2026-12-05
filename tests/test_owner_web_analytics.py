@@ -102,7 +102,7 @@ class OwnerWebAnalytics(unittest.TestCase):
         if untagged:
             root = self.root / "legacy"
             root.mkdir()
-            base = production_fixture(root, web_analytics_token=None)
+            base = production_release(root)
             tool.save(base / "preparation.json", {"schema": "legacy"})
         self.base = with_a_retired_page(base, self.root / "retired-base")
         # Exercise both route kinds. These are old pages, not new catalog entries.

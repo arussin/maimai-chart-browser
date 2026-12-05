@@ -40,10 +40,13 @@ def checked(path):
 def raw_file(path, limit=MAX_FILE):
     path = checked(path)
     require(path.is_file(), "Expected a regular file: " + str(path))
+    blocks, size = [], 0
     with path.open("rb") as stream:
-        raw = stream.read(limit + 1)
-    require(len(raw) <= limit, "Input exceeds its read limit: " + str(path))
-    return raw
+        while block := stream.read(min(64 * 1024, max(0, limit + 1 - size))):
+            blocks.append(block)
+            size += len(block)
+    require(size <= limit, "Input exceeds its read limit: " + str(path))
+    return b"".join(blocks)
 
 
 def read(path, limit=MAX_FILE):

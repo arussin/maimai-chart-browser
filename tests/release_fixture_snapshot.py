@@ -45,8 +45,15 @@ def pipeline_public(browser, previous, output, preserve):
     """Build an identical ready-run input once, never cache owner preparation."""
     from maimai_intelligence import public_release
 
-    key = FixtureTree.read(browser), FixtureTree.read(previous), preserve
-    if key in _PIPELINES:
+    output = output.resolve()
+    inputs = (browser.resolve(), previous.resolve())
+    cacheable = (
+        type(preserve) is bool
+        and (not output.exists() or (output.is_dir() and not any(output.iterdir())))
+        and not any(output.is_relative_to(path) or path.is_relative_to(output) for path in inputs)
+    )
+    key = (FixtureTree.read(browser), FixtureTree.read(previous), preserve) if cacheable else None
+    if cacheable and key in _PIPELINES:
         _PIPELINES[key].restore(output)
         return
     # Build directly in the test's own run on a cold cache. Copying its inputs
@@ -58,9 +65,14 @@ def pipeline_public(browser, previous, output, preserve):
         release_date="2026-12-04",
         preserve_web_analytics=preserve,
     )
+    if not cacheable:
+        return
     result = FixtureTree.read(output)
-    root = output.parent.resolve()
-    spellings = (str(root), root.as_posix(), str(root).replace("\\", "\\\\"))
+    spellings = tuple(
+        spelling
+        for root in (output.parent.resolve(), previous.parent.resolve())
+        for spelling in (str(root), root.as_posix(), str(root).replace("\\", "\\\\"))
+    )
     assert not any(spelling.encode() in raw for _, raw in result.files for spelling in spellings)
     if len(_PIPELINES) == 8:
         del _PIPELINES[next(iter(_PIPELINES))]

@@ -39,7 +39,12 @@ class StagingFlows(unittest.TestCase):
     forward = flows.WorkerFlows.forward
     fixture_settings = flows.WorkerFlows.fixture_settings
     prepared_fixture = flows.WorkerFlows.prepared_fixture
-    prepared_flow = flows.WorkerFlows.prepared_flow
+    test_prepared_flow_does_not_cache_calling_test_patch = (
+        flows.WorkerFlows.test_prepared_flow_does_not_cache_calling_test_patch
+    )
+    test_prepared_flow_guards_additional_settings = (
+        flows.WorkerFlows.test_prepared_flow_guards_additional_settings
+    )
     archive_script = flows.WorkerFlows.archive_script
     VERSION = flows.WorkerFlows.VERSION
 
@@ -163,7 +168,12 @@ class StagingFlows(unittest.TestCase):
 
     def prepared_catalog(self):
         """Reuse the unchanged catalog only as input to subsequent replan checks."""
-        return self.prepared_fixture("catalog", lambda: self.prepare("catalog"))
+        return self.prepared_fixture("catalog", lambda fixture: fixture.prepare("catalog"))
+
+    def prepared_flow(self, *, record=True):
+        return self.prepared_fixture(
+            ("forward", record), lambda fixture: fixture.forward(record=record)
+        )
 
     def run_stage(self, stage, **kwargs):
         target = kwargs.get("target") or self.VERSION

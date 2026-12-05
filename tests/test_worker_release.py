@@ -257,26 +257,36 @@ class WorkerFlows(unittest.TestCase):
                 "release": str(self.release),
                 "worker": self.worker,
                 "live": self.live,
+                "acceptance": str(self.acceptance),
+                "hosting": str(self.hosting),
+                "script": str(self.script),
+                "VERSION": self.VERSION,
             }
         )
 
     def prepared_fixture(self, name, build):
         # Only reuse setup from the exact original tree and Python settings. A
         # changed input, another release or a later flow always takes the real path.
+        # Module patches and environment overrides are not seen by this guard;
+        # a test that applies them before this call must use the real forward().
         if (
             self.fixture_settings() != self._settings
             or FixtureTree.read(self.root) != self._template
         ):
-            return build()
+            return build(self)
         if name not in self._variants:
-            result = build()
-            self._variants[name] = (
-                FixtureTree.read(self.root),
-                tool.encoded(self.spec),
-                self.live,
-                copy.deepcopy(result),
-            )
-            return result
+            fixture = type(self)()
+            try:
+                fixture.setUp()
+                result = build(fixture)
+                self._variants[name] = (
+                    FixtureTree.read(fixture.root),
+                    tool.encoded(fixture.spec),
+                    fixture.live,
+                    copy.deepcopy(result),
+                )
+            finally:
+                fixture.doCleanups()
         tree, spec, live, result = self._variants[name]
         tree.restore(self.root)
         self.spec = json.loads(spec)
@@ -285,8 +295,41 @@ class WorkerFlows(unittest.TestCase):
 
     def prepared_flow(self, *, record=True):
         """A real forward flow, shared only as setup for downstream refusal tests."""
-        self.prepare()
-        return self.prepared_fixture(("forward", record), lambda: self.forward(record=record))
+        self.enterContext(patch.object(tool, "DEFAULT_FILES", 1))
+        return self.prepared_fixture(
+            ("forward", record), lambda fixture: fixture.forward(record=record)
+        )
+
+    def test_prepared_flow_does_not_cache_calling_test_patch(self):
+        with (
+            patch.object(type(self), "_variants", {}),
+            patch.object(self, "forward", return_value={"test-local": True}) as local,
+        ):
+            first = self.prepared_flow()
+            local.assert_not_called()
+            self.assertIsInstance(first, Path)
+            self.assertTrue(first.is_file())
+            later = type(self)()
+            try:
+                later.setUp()
+                with (
+                    patch.object(later, "forward", side_effect=AssertionError("cache miss")),
+                    patch.object(later, "prepare", side_effect=AssertionError("pre-check prepare")),
+                ):
+                    self.assertEqual(later.prepared_flow(), first)
+            finally:
+                later.doCleanups()
+
+    def test_prepared_flow_guards_additional_settings(self):
+        for name in ("acceptance", "hosting", "script", "VERSION"):
+            value = "changed" if name == "VERSION" else self.root / "changed"
+            with (
+                self.subTest(setting=name),
+                patch.object(self, name, value),
+                patch.object(self, "forward", return_value={"direct": name}) as forward,
+            ):
+                self.assertEqual(self.prepared_flow(), {"direct": name})
+                forward.assert_called_once_with(record=True)
 
     def forward(self, kind="interface", *, record=True):
         self.prepare(kind)
@@ -330,7 +373,7 @@ class WorkerFlows(unittest.TestCase):
         result = self.archive_script(both)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("schema", json.loads(result.stdout))
-        self.prepared_flow()
+        self.forward()
         result = self.archive_script()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["schema"], "maimai-release-retention-2")

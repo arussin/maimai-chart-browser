@@ -14,6 +14,73 @@ from scripts import release_files
 
 
 class ReleaseFiles(unittest.TestCase):
+    def test_raw_file_small_limit_boundaries_and_bytes(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(release_files, "MAX_FILE", 7):
+            path = Path(directory).resolve() / "input.bin"
+            for raw in (b"", b"\x00\xff\r\n", b"1234567", b"12345678"):
+                path.write_bytes(raw)
+                with self.subTest(size=len(raw)):
+                    if len(raw) <= release_files.MAX_FILE:
+                        self.assertEqual(release_files.raw_file(path, release_files.MAX_FILE), raw)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "Input exceeds its read limit"):
+                            release_files.raw_file(path, release_files.MAX_FILE)
+            path.write_bytes(b"")
+            self.assertEqual(release_files.raw_file(path, 0), b"")
+            path.write_bytes(b"x")
+            with self.assertRaisesRegex(ValueError, "Input exceeds its read limit"):
+                release_files.raw_file(path, 0)
+
+    def test_raw_file_real_limit_boundaries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory).resolve() / "input.bin"
+            with path.open("wb") as stream:
+                stream.truncate(release_files.MAX_FILE)
+            self.assertEqual(release_files.raw_file(path), bytes(release_files.MAX_FILE))
+            with path.open("ab") as stream:
+                stream.write(b"x")
+            with self.assertRaisesRegex(ValueError, "Input exceeds its read limit"):
+                release_files.raw_file(path)
+
+    def test_raw_file_bounds_each_request_and_total_bytes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory).resolve() / "input.bin"
+            limit = 2 * 64 * 1024
+            for raw, bound in ((b"small", release_files.MAX_FILE), (bytes(limit + 10), limit)):
+                path.write_bytes(raw)
+                requests, returned = [], []
+                with path.open("rb") as stream:
+                    read = stream.read
+
+                    def tracked(size, requests=requests, returned=returned, read=read):
+                        requests.append(size)
+                        block = read(size)
+                        returned.append(len(block))
+                        return block
+
+                    with (
+                        patch.object(Path, "open", return_value=stream),
+                        patch.object(stream, "read", side_effect=tracked),
+                    ):
+                        if len(raw) <= bound:
+                            self.assertEqual(release_files.raw_file(path, bound), raw)
+                        else:
+                            with self.assertRaisesRegex(ValueError, "Input exceeds its read limit"):
+                                release_files.raw_file(path, bound)
+                self.assertTrue(all(0 <= size <= 64 * 1024 for size in requests))
+                self.assertEqual(sum(returned), min(len(raw), bound + 1))
+
+    def test_raw_file_refuses_directory_and_missing_file_before_open(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            for path in (root, root / "missing"):
+                with (
+                    self.subTest(path=path),
+                    patch.object(Path, "open", side_effect=AssertionError("opened invalid path")),
+                    self.assertRaisesRegex(ValueError, "Expected a regular file"),
+                ):
+                    release_files.raw_file(path)
+
     def test_readers_refuse_redirects_in_the_shared_helper(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory).resolve() / "preparation.json"
