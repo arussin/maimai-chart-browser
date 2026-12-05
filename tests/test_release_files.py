@@ -14,6 +14,35 @@ from scripts import release_files
 
 
 class ReleaseFiles(unittest.TestCase):
+    def test_previously_plain_parent_redirect_is_outside_the_cached_check(self):
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory).resolve() / "parent"
+            parent.mkdir()
+            path = parent / "input.json"
+            path.write_text("{}", encoding="utf-8")
+            lstat = Path.lstat
+            for info in (
+                SimpleNamespace(st_mode=stat.S_IFLNK),
+                SimpleNamespace(st_mode=stat.S_IFDIR, st_reparse_tag=0x20000000),
+            ):
+                self.assertEqual(release_files.raw_file(path), b"{}")
+                self.assertIn(str(parent), release_files._PLAIN_DIRECTORIES)
+                with (
+                    self.subTest(info=info),
+                    patch.object(
+                        Path,
+                        "lstat",
+                        autospec=True,
+                        side_effect=lambda candidate, info=info: (
+                            info if candidate == parent else lstat(candidate)
+                        ),
+                    ) as changed,
+                ):
+                    self.assertIs(parent.lstat(), info)
+                    changed.reset_mock()
+                    self.assertEqual(release_files.raw_file(path), b"{}")
+                    self.assertNotIn(parent, [call.args[0] for call in changed.call_args_list])
+
     def test_raw_file_small_limit_boundaries_and_bytes(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(release_files, "MAX_FILE", 7):
             path = Path(directory).resolve() / "input.bin"

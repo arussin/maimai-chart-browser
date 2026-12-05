@@ -281,6 +281,10 @@ The source must be clean and exactly at the full commit, with Git line endings;
 the imported library must come from that source. The release must not exist and
 its parent must exist. Unknown specification fields fail rather than being ignored.
 
+Release file checks cache plain directories for the life of the process, so keep
+parent directories unchanged throughout a command: replacing a checked parent
+with a filesystem redirect is not detected on later checks.
+
 The hosting JSON retains the existing one-hour check, paid-plan profile and base
 deployment binding. For offline preparation it additionally needs
 `live_manifest_sha256`, the SHA-256 of the separately saved live manifest from

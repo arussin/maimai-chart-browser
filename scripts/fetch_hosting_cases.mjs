@@ -21,13 +21,13 @@ import { Transform, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
+import { withoutInspectionAnalytics } from './pilot_inspection.mjs';
 
 export const SCHEMA = 'maimai-hosting-rows/1';
 export const USER_AGENT = 'Maimai-Verification/1 (hosting comparison)';
 // What a current browser offers, so the encoding a visitor would get is the one recorded.
 // zstd is offered only where this Node can decode it.
 export const ACCEPT_ENCODING = zlib.createZstdDecompress ? 'gzip, deflate, br, zstd' : 'gzip, deflate, br';
-const PAGES_ANALYTICS = /<!-- Cloudflare Pages Analytics --><script\b[^>]*src=['"]https:\/\/static\.cloudflareinsights\.com\/beacon\.min\.js['"][^>]*><\/script><!-- Cloudflare Pages Analytics -->/g;
 const KEEP_HTML_BYTES = 8 * 1024 * 1024;
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -75,10 +75,8 @@ export function pageFacts(html) {
 // Pages inserts its analytics tag into pages as it serves them. Removing it byte for byte
 // lets the rest of the page be compared with the release file.
 export function withoutPagesAnalytics(bytes) {
-  const text = bytes.toString('latin1');
-  let blocks = 0;
-  const plain = text.replace(PAGES_ANALYTICS, () => { blocks += 1; return ''; });
-  return { blocks, bytes: blocks ? Buffer.from(plain, 'latin1') : bytes };
+  const plain = withoutInspectionAnalytics(bytes);
+  return { blocks: plain.pagesBlocks, bytes: plain.pagesBlocks ? plain.bytes : bytes };
 }
 
 function requestOnce(base, target, method, headers, agent) {
@@ -152,6 +150,23 @@ const CASE_HEADERS = new Set(['accept-encoding', 'range']);
 // addresses, to record that the host refuses it; never to a service.
 const SERVICE_PATH = /^\/+(api|cdn-cgi)(\/|$)|^\/+__/i;
 
+function postPath(path, where) {
+  // Check every decoding layer: a proxy and its origin may decode separately.
+  for (;;) {
+    if (/%(?:2f|5c)/i.test(path) || /[\\\x00-\x1f\x7f-\x9f]/.test(path) ||
+        /(?:^|\/)\.{1,2}(?:\/|[?#]|$)/.test(path)) {
+      throw new Error(`Unsafe POST path in ${where}`);
+    }
+    let decoded;
+    try { decoded = decodeURIComponent(path); }
+    catch { throw new Error(`Undecodable POST path in ${where}`); }
+    if (decoded === path) break;
+    path = decoded;
+  }
+  // Dot segments and backslashes have already been refused rather than repaired.
+  return path.split(/[?#]/, 1)[0].replace(/\/+/g, '/').toLowerCase();
+}
+
 export function validateCases(cases) {
   if (!Array.isArray(cases) || !cases.length) throw new Error('The case file holds no cases');
   const names = new Set();
@@ -161,7 +176,7 @@ export function validateCases(cases) {
     names.add(item.name);
     if (!METHODS.has(item.method)) throw new Error(`Method not allowed in ${where}: ${item.method}`);
     if (typeof item.path !== 'string' || !/^\/(?!\/)[\x21-\x7e]*$/.test(item.path)) throw new Error(`Not a plain request path in ${where}`);
-    if (item.method === 'POST' && SERVICE_PATH.test(item.path)) throw new Error(`POST to a service address in ${where}`);
+    if (item.method === 'POST' && SERVICE_PATH.test(postPath(item.path, where))) throw new Error(`POST to a service address in ${where}`);
     for (const [name, value] of Object.entries(item.headers || {})) {
       if (!CASE_HEADERS.has(name.toLowerCase()) || typeof value !== 'string' || /[\r\n]/.test(value)) throw new Error(`Header not allowed in ${where}: ${name}`);
     }

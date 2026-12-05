@@ -202,7 +202,9 @@ def loaded_library():
     return Path(library.__file__).resolve()
 
 
-def validate_worker(worker, base_release=None, *, mode="both-hosts", environment="production"):
+def validate_worker(
+    worker, base_release=None, *, mode="both-hosts", environment="production", kind=None
+):
     """The worker section: which Worker, on which account, replacing which version, and
     whether it already answers the production hostname. When a release is prepared, the
     version is also held against what its base release recorded."""
@@ -245,7 +247,7 @@ def validate_worker(worker, base_release=None, *, mode="both-hosts", environment
     if base_release is None:
         return
     if mode == "worker-only":
-        site_worker.worker_base(Path(base_release), worker)
+        site_worker.worker_base(Path(base_release), worker, kind=kind)
         return
     previous = Path(base_release) / "worker-deployment.json"
     if previous.is_file():
@@ -366,6 +368,7 @@ def validate_spec(spec):
             None if staging else spec["base_release"],
             mode=mode,
             environment=environment,
+            kind=spec["kind"],
         )
         if staging:
             from scripts import staging_rehearsal

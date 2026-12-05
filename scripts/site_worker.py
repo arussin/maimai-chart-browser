@@ -267,7 +267,11 @@ def production_base(base: Path, preparation: dict, state: dict) -> str:
 
 
 def worker_base(
-    base: Path, worker: dict[str, Any], *, environment: str = "production"
+    base: Path,
+    worker: dict[str, Any],
+    *,
+    environment: str = "production",
+    kind: str | None = None,
 ) -> tuple[dict, dict]:
     """The existing deployment schema binds the inventory through its command receipt."""
     from scripts.release_files import raw_file
@@ -328,6 +332,11 @@ def worker_base(
         "The base Worker deployment, account, version or preparation bindings disagree",
     )
     rows = bound_inventory(base, preparation, state, deployment)
+    require(
+        environment != "production" or mode != "both-hosts" or kind in (None, "interface"),
+        "The first production Worker-only release must be an interface release; "
+        "prepare and deploy an interface transition before a catalog release",
+    )
     return preparation, rows
 
 

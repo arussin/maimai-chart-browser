@@ -338,7 +338,7 @@ def hosting_check(path, base_deployment):
     return check
 
 
-def preparation_hosting(args, base):
+def preparation_hosting(args, base, *, kind="interface"):
     """Keep legacy preparation unchanged; Worker-only gates apply even without a driver."""
     from scripts import site_worker
 
@@ -367,7 +367,7 @@ def preparation_hosting(args, base):
     if isinstance(worker, (str, Path)):
         worker, _ = site_worker.read_once(checked(worker), closed=True)
     hosting = site_worker.worker_only_hosting(checked(args.hosting_check), worker, now())
-    preparation, rows = site_worker.worker_base(base, worker)
+    preparation, rows = site_worker.worker_base(base, worker, kind=kind)
     acceptance = site_worker.transition_acceptance(
         checked(args.transition_acceptance), base, worker, preparation, now()
     )

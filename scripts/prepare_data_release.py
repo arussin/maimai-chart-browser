@@ -124,7 +124,7 @@ def prepare(args):
     )
     require(release.parent.is_dir(), "Release parent folder is missing")
     tool.bind_source(args.expected_commit)
-    hosting, worker_context = tool.preparation_hosting(args, base)
+    hosting, worker_context = tool.preparation_hosting(args, base, kind="catalog")
     prior, prior_inventory_sha, base_manifest, base_analytics = tool.baseline(base)
     web_analytics_token = tool.analytics_choice(args, base, base_analytics)
     live = tool.observed_manifest(args, hosting)

@@ -185,6 +185,55 @@ test('the client name is one the traffic policy leaves out of visit counts', () 
   assert.ok(!AUTOMATION_PATTERNS.some((pattern) => like(pattern).test('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/140.0 Safari/537.36')));
 });
 
+test('POST service spellings and ambiguous paths are refused at every decoding layer', () => {
+  for (const path of [
+    '/%61pi/x', '/a/../api/x', '//api', '/API/', '/%2e%2e/api',
+    '/cdn-cgi%2fx', '/%5f%5fusage', '/%2561pi/x', '/%255f%255fusage',
+    '/%252fapi', '/a\\..\\api', '/%5capi', '/a/%252e%252e/api',
+    '/a//API/x/../../../api', '/api?x=1', '/CDN-CGI', '/%41PI/x',
+    '/static%2ffile', '/static%255cfile', '/static/../file', '/static/./file',
+    '/static/%2e/file', '/static/%00file', '/static/%250afile', '/static/%7ffile',
+    '/static/%C2%85file', '/static/%', '/static/%GG', '/static/%C0%AF',
+  ]) {
+    assert.throws(() => validateCases([one('post', path, { method: 'POST' })]),
+      /service address|POST path|plain request path/, path);
+  }
+  for (const path of ['/media/a.webp', '/en/songs/%E6%9B%B2/', '/%256dedia/a.webp', '/a//b']) {
+    validateCases([one('post', path, { method: 'POST' })]);
+  }
+});
+
+test('unapproved Pages blocks remain body differences, including attribute bypasses', () => {
+  for (const tag of [
+    TAG.replace(' defer ', ' defer onload="alert(1)" '),
+    TAG.replace(' defer ', ' defer extra '),
+    TAG.replace(' defer ', ' defer="" '),
+    TAG.replace(' defer ', ' '),
+    TAG.replace(' defer ', ' defer SRC="https://evil.example/a.js" '),
+    TAG.replace(' defer ', ' defer SRC="https://static.cloudflareinsights.com/beacon.min.js" '),
+    TAG.replace(' defer ', ' defer\u00a0'),
+    TAG.replace(' defer ', ' defer\x00'),
+    TAG.replace("src='https://static.cloudflareinsights.com/beacon.min.js'",
+      `src="https://evil.example/a.js" data-x="src='https://static.cloudflareinsights.com/beacon.min.js'"`),
+    TAG.replace('beacon.min.js', 'beacon.min.js?changed'),
+    TAG.replace('"token": ', '"extra": true, "token": '),
+    TAG.replace('"token": ', '"token": "0123456789abcdef0123456789abcdef", "token": '),
+    TAG.replace('0123456789abcdef0123456789abcdef', 'invalid'),
+    TAG.replace('<script ', '<script-x '),
+    TAG.replace('</script>', 'alert(1)</script>'),
+  ]) {
+    const bytes = Buffer.from(PAGE + tag);
+    const plain = withoutPagesAnalytics(bytes);
+    assert.deepEqual(plain, { blocks: 0, bytes }, tag);
+    assert.notEqual(sha(plain.bytes), sha(Buffer.from(PAGE)), tag);
+  }
+  const reordered = TAG.replace(/<script.*?<\/script>/,
+    `<script data-cf-beacon='{"to\\u006ben":"0123456789abcdef0123456789abcdef"}' src="https://static.cloudflareinsights.com/beacon.min.js" defer ></script>`);
+  const original = Buffer.concat([Buffer.from([0xff]), Buffer.from(PAGE)]);
+  assert.deepEqual(withoutPagesAnalytics(Buffer.concat([original, Buffer.from(reordered)])),
+    { blocks: 1, bytes: original });
+});
+
 test('the base must be a bare https origin, or this computer', () => {
   assert.equal(parseBase('https://example.com').origin, 'https://example.com');
   assert.equal(parseBase('http://127.0.0.1:8000/').port, '8000');

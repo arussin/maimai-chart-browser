@@ -87,7 +87,7 @@ class WorkerFlows(unittest.TestCase):
             encoding="utf-8",
         )
 
-    def prepare(self, kind="interface"):
+    def prepare(self, kind="interface", *, transition=False):
         if self._template is not None and kind == "interface":
             self.enterContext(patch.object(tool, "DEFAULT_FILES", 1))
             state = driver.load(self.release)[1]
@@ -116,6 +116,13 @@ class WorkerFlows(unittest.TestCase):
             if not spec.get(key):
                 spec.pop(key, None)
         if kind == "catalog":
+            if not transition:
+                self.bind_base(
+                    schema="maimai-interface-release-2",
+                    release_mode="worker-only",
+                    environment="production",
+                    transition_acceptance_sha256=driver.digest(self.acceptance),
+                )
             for key in (
                 "base_commit",
                 "allow_headers_change",
@@ -299,6 +306,11 @@ class WorkerFlows(unittest.TestCase):
         return self.prepared_fixture(
             ("forward", record), lambda fixture: fixture.forward(record=record)
         )
+
+    def test_first_worker_only_catalog_is_refused_by_driver(self):
+        with self.assertRaisesRegex(ValueError, "interface transition before a catalog release"):
+            self.prepare("catalog", transition=True)
+        self.assertFalse(self.release.exists())
 
     def test_prepared_flow_does_not_cache_calling_test_patch(self):
         with (

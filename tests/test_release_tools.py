@@ -3603,12 +3603,21 @@ class WorkerOnlyPreparation(unittest.TestCase):
             ("catalog", data, {"run": run, "export_artwork_source": self.base / "public"}),
         ):
             worker_args = self.arguments(kind + "-worker", **more)
+            if kind == "catalog":
+                self.bind_base(
+                    schema="maimai-interface-release-2",
+                    release_mode="worker-only",
+                    environment="production",
+                    transition_acceptance_sha256=driver.digest(self.acceptance),
+                )
             with patch.object(sys, "stdout", io.StringIO()) as printed:
                 module.prepare(worker_args)
             summary = json.loads(printed.getvalue())
             self.assertEqual(summary["release_mode"], "worker-only")
             self.assertIn("Adam's approval before production", summary["remaining_gates"])
             worker_receipt = tool.read(worker_args.release / "preparation.json")
+            if kind == "catalog":
+                self.bind_base()
             pages_check = {
                 "schema": "maimai-hosting-check-2",
                 "observed_at": tool.now().isoformat(),
@@ -3653,6 +3662,14 @@ class WorkerOnlyPreparation(unittest.TestCase):
             self.assertEqual(
                 "Worker version upload and checks", worker_receipt["remaining_gates"][0]
             )
+
+    def test_first_worker_only_catalog_is_refused_by_direct_assembler(self):
+        from scripts import prepare_data_release as data
+
+        args = self.arguments("catalog-transition", run=self.root / "run")
+        with self.assertRaisesRegex(ValueError, "interface transition before a catalog release"):
+            data.prepare(args)
+        self.assertFalse(args.release.exists())
 
     def test_preparation_requires_every_worker_gate_before_writing(self):
         from scripts import prepare_data_release as data
@@ -4016,6 +4033,12 @@ class WorkerOnlyPreparation(unittest.TestCase):
 
         from scripts import prepare_data_release as data
 
+        self.bind_base(
+            schema="maimai-interface-release-2",
+            release_mode="worker-only",
+            environment="production",
+            transition_acceptance_sha256=driver.digest(self.acceptance),
+        )
         run = self.pipeline()
         # This base is unchanged throughout; validate it once before downstream refusals.
         self.enterContext(patch.object(tool, "baseline", return_value=tool.baseline(self.base)))
@@ -4069,6 +4092,12 @@ class WorkerOnlyPreparation(unittest.TestCase):
     def test_data_capacity_and_manifest_gates_and_analytics_choices(self):
         from scripts import prepare_data_release as data
 
+        self.bind_base(
+            schema="maimai-interface-release-2",
+            release_mode="worker-only",
+            environment="production",
+            transition_acceptance_sha256=driver.digest(self.acceptance),
+        )
         run = self.pipeline()
         # This base is unchanged throughout; validate it once before downstream refusals.
         self.enterContext(patch.object(tool, "baseline", return_value=tool.baseline(self.base)))
