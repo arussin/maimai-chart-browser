@@ -292,6 +292,9 @@ class WorkerFlows(unittest.TestCase):
                     fixture.live,
                     copy.deepcopy(result),
                 )
+            except BaseException:
+                self._template.restore(self.root)
+                raise
             finally:
                 fixture.doCleanups()
         tree, spec, live, result = self._variants[name]
@@ -329,19 +332,52 @@ class WorkerFlows(unittest.TestCase):
                     patch.object(later, "prepare", side_effect=AssertionError("pre-check prepare")),
                 ):
                     self.assertEqual(later.prepared_flow(), first)
+                    self.assertTrue(first.is_file())
+                    self.assertEqual(later.live, self.VERSION)
+                    self.assertEqual(later.spec, self.spec)
             finally:
                 later.doCleanups()
 
+    def test_prepared_fixture_restores_template_after_failed_cold_build(self):
+        for error in (ValueError("partial build"), KeyboardInterrupt()):
+            with (
+                self.subTest(error=type(error).__name__),
+                patch.object(type(self), "_variants", {}),
+            ):
+
+                def build(fixture, error=error):
+                    shutil.rmtree(fixture.release)
+                    (fixture.root / "partial").mkdir()
+                    (fixture.root / "partial" / "receipt.json").write_text("partial")
+                    raise error
+
+                with self.assertRaises(type(error)) as raised:
+                    self.prepared_fixture("failed", build)
+                self.assertIs(raised.exception, error)
+                self.assertEqual(FixtureTree.read(self.root), self._template)
+                self.assertEqual(self._variants, {})
+
     def test_prepared_flow_guards_additional_settings(self):
+        variants = {
+            ("forward", True): (
+                FixtureTree((), ((Path("cached"), b"must not restore"),)),
+                b"{}",
+                "cached-live",
+                {"cached": True},
+            )
+        }
         for name in ("acceptance", "hosting", "script", "VERSION"):
             value = "changed" if name == "VERSION" else self.root / "changed"
             with (
                 self.subTest(setting=name),
+                patch.object(type(self), "_variants", copy.deepcopy(variants)),
                 patch.object(self, name, value),
                 patch.object(self, "forward", return_value={"direct": name}) as forward,
             ):
                 self.assertEqual(self.prepared_flow(), {"direct": name})
                 forward.assert_called_once_with(record=True)
+                self.assertEqual(FixtureTree.read(self.root), self._template)
+                self.assertEqual(self._variants, variants)
 
     def forward(self, kind="interface", *, record=True):
         self.prepare(kind)

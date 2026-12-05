@@ -39,6 +39,9 @@ class StagingFlows(unittest.TestCase):
     forward = flows.WorkerFlows.forward
     fixture_settings = flows.WorkerFlows.fixture_settings
     prepared_fixture = flows.WorkerFlows.prepared_fixture
+    test_prepared_fixture_restores_template_after_failed_cold_build = (
+        flows.WorkerFlows.test_prepared_fixture_restores_template_after_failed_cold_build
+    )
     test_prepared_flow_does_not_cache_calling_test_patch = (
         flows.WorkerFlows.test_prepared_flow_does_not_cache_calling_test_patch
     )

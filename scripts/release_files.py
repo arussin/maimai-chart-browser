@@ -45,7 +45,7 @@ def raw_file(path, limit=MAX_FILE):
     require(path.is_file(), "Expected a regular file: " + str(path))
     blocks, size = [], 0
     with path.open("rb") as stream:
-        while block := stream.read(min(64 * 1024, max(0, limit + 1 - size))):
+        while size <= limit and (block := stream.read(min(64 * 1024, limit + 1 - size))):
             blocks.append(block)
             size += len(block)
     require(size <= limit, "Input exceeds its read limit: " + str(path))

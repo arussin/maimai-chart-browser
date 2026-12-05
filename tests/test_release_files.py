@@ -44,16 +44,17 @@ class ReleaseFiles(unittest.TestCase):
                     self.assertNotIn(parent, [call.args[0] for call in changed.call_args_list])
 
     def test_raw_file_small_limit_boundaries_and_bytes(self):
-        with tempfile.TemporaryDirectory() as directory, patch.object(release_files, "MAX_FILE", 7):
+        limit = 7
+        with tempfile.TemporaryDirectory() as directory:
             path = Path(directory).resolve() / "input.bin"
             for raw in (b"", b"\x00\xff\r\n", b"1234567", b"12345678"):
                 path.write_bytes(raw)
                 with self.subTest(size=len(raw)):
-                    if len(raw) <= release_files.MAX_FILE:
-                        self.assertEqual(release_files.raw_file(path, release_files.MAX_FILE), raw)
+                    if len(raw) <= limit:
+                        self.assertEqual(release_files.raw_file(path, limit), raw)
                     else:
                         with self.assertRaisesRegex(ValueError, "Input exceeds its read limit"):
-                            release_files.raw_file(path, release_files.MAX_FILE)
+                            release_files.raw_file(path, limit)
             path.write_bytes(b"")
             self.assertEqual(release_files.raw_file(path, 0), b"")
             path.write_bytes(b"x")
@@ -96,7 +97,7 @@ class ReleaseFiles(unittest.TestCase):
                         else:
                             with self.assertRaisesRegex(ValueError, "Input exceeds its read limit"):
                                 release_files.raw_file(path, bound)
-                self.assertTrue(all(0 <= size <= 64 * 1024 for size in requests))
+                self.assertTrue(all(0 < size <= 64 * 1024 for size in requests))
                 self.assertEqual(sum(returned), min(len(raw), bound + 1))
 
     def test_raw_file_refuses_directory_and_missing_file_before_open(self):

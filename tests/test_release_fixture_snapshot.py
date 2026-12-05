@@ -40,17 +40,23 @@ class PipelineFixture(unittest.TestCase):
     def test_non_bool_preserve_defers_even_when_equal_to_cached_bool(self):
         self.seed(False)
         self.seed(True)
+        cached = fixtures._PIPELINES.copy()
+
+        def build(browser, output, **kwargs):
+            output.mkdir(parents=True, exist_ok=True)
+            (output / "cached").write_bytes(b"builder")
+
         for preserve in (0, 1, [], None):
             with (
                 self.subTest(preserve=preserve),
-                patch.object(
-                    public_release, "build_public_release", side_effect=ValueError("real")
-                ) as build,
-                self.assertRaisesRegex(ValueError, "real"),
+                patch.object(public_release, "build_public_release", side_effect=build) as builder,
             ):
                 fixtures.pipeline_public(self.browser, self.previous, self.output, preserve)
-            self.assertIs(build.call_args.kwargs["preserve_web_analytics"], preserve)
-            self.assertFalse(self.output.exists())
+                self.assertIs(builder.call_args.kwargs["preserve_web_analytics"], preserve)
+                self.assertEqual((self.output / "cached").read_bytes(), b"builder")
+                self.assertEqual(fixtures._PIPELINES, cached)
+                self.assertNotIn(None, fixtures._PIPELINES)
+                (self.output / "cached").unlink()
 
     def test_nonempty_or_file_output_is_not_overwritten(self):
         self.seed()
@@ -68,19 +74,36 @@ class PipelineFixture(unittest.TestCase):
 
     def test_overlapping_inputs_defer_to_builder(self):
         self.seed()
-        for source in (self.browser, self.previous):
-            for output in (source, source / "nested", source.parent):
-                with (
-                    self.subTest(output=output),
-                    patch.object(
-                        public_release, "build_public_release", side_effect=ValueError("real")
-                    ) as build,
-                    self.assertRaisesRegex(ValueError, "real"),
-                ):
-                    fixtures.pipeline_public(self.browser, self.previous, output, False)
-                build.assert_called_once()
-                self.assertEqual(build.call_args.args[1], output)
-                self.assertFalse((output / "cached").exists())
+        cached = fixtures._PIPELINES.copy()
+        for output in (self.browser, self.browser / "nested", self.browser.parent):
+            with (
+                self.subTest(output=output),
+                self.assertRaisesRegex(
+                    ValueError, "Public release must be separate from retained preview"
+                ),
+            ):
+                fixtures.pipeline_public(self.browser, self.previous, output, False)
+            self.assertFalse((output / "cached").exists())
+            self.assertEqual(fixtures._PIPELINES, cached)
+
+    def test_previous_overlap_success_does_not_enter_cache(self):
+        self.seed()
+        cached = fixtures._PIPELINES.copy()
+
+        def build(browser, output, **kwargs):
+            output.mkdir(parents=True, exist_ok=True)
+            (output / "cached").write_bytes(b"builder")
+
+        for output in (self.previous, self.previous / "nested", self.previous.parent):
+            with (
+                self.subTest(output=output),
+                patch.object(public_release, "build_public_release", side_effect=build),
+            ):
+                fixtures.pipeline_public(self.browser, self.previous, output, False)
+                self.assertEqual((output / "cached").read_bytes(), b"builder")
+                self.assertEqual(fixtures._PIPELINES, cached)
+                self.assertNotIn(None, fixtures._PIPELINES)
+                (output / "cached").unlink()
 
     def test_previous_parent_path_cannot_enter_cache(self):
         for root in (self.output.parent, self.previous.parent):
