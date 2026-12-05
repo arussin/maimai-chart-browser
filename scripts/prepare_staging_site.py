@@ -246,6 +246,10 @@ def catalog_plan(args, base, release, browser, browser_receipt):
     """Verify a ready catalog and replan it with the verified staging browser."""
     from maimai_intelligence import public_release
     from maimai_intelligence.catalog_document import decode_catalog_document
+    from maimai_intelligence.export_artwork import (
+        read_export_artwork_assets,
+        read_export_artwork_manifest,
+    )
     from maimai_intelligence.source_identity import source_implementation_hash
     from scripts import prepare_data_release as data
 
@@ -281,6 +285,16 @@ def catalog_plan(args, base, release, browser, browser_receipt):
     browser_entry = next(row for row in browser_manifest["releases"] if row["version"] == version)
     raw, integration = public_release.read_public_catalog_inputs(run / "public", entry)
     document = decode_catalog_document(browser_entry, raw, integration)
+    export_index = read_export_artwork_manifest()
+    export_media = set(export_index["assets"])
+    source = checked(args.export_artwork_source)
+    for name in export_media:
+        tool.relative(name)
+        require(
+            checked(source / name).is_relative_to(source),
+            "Export media escaped the explicit source",
+        )
+    read_export_artwork_assets(source, manifest=export_index)
     release.mkdir()
     planner = release / "planner-input"
     data.retain_planner_input(run / "browser", planner, document)
@@ -289,13 +303,48 @@ def catalog_plan(args, base, release, browser, browser_receipt):
         planner,
         previous_public=base / "public",
         prepared_catalogs={version: document},
-        export_artwork_source=checked(args.export_artwork_source),
-        release_date=args.release_date,
+        export_artwork_source=source,
+        release_date=ready.get("release", {}).get("release_date"),
     )
     require(
         public_release._plain(plan.manifest) == candidate_manifest,
         "Staging replan changed catalog references",
     )
+    planned = dict(plan.assets)
+    planned["manifest.json"] = raw_file(run / "public/manifest.json")
+    candidate_rows = ready["files"]
+    candidate_graph = json.loads(raw_file(run / "public/browser-assets.json"))
+    # A staging build replaces the hosted graph and its hashed resources. All
+    # non-browser candidate paths must survive and keep their candidate bytes.
+    from maimai_intelligence.browser_bundle import read_browser_assets
+
+    _, candidate_browser = read_browser_assets(
+        lambda name, limit: raw_file(run / "public" / name, limit)
+    )
+    old_shell = "browser-resources/" + sha(raw_file(run / "public/browser-shell.html")) + ".txt"
+    new_shell = "browser-resources/" + sha(planned["browser-shell.html"]) + ".txt"
+    replaceable = set(candidate_browser) | {old_shell, "browser-resources.json"}
+    require(set(candidate_rows) - set(planned) <= replaceable, "Replanning lost a candidate path")
+    require(export_media <= set(planned), "Export artwork is incomplete in the plan")
+    require(
+        set(planned) - set(candidate_rows) <= set(browser) | export_media | {new_shell},
+        "Replanning added something other than staging browser or export artwork",
+    )
+    candidate_entry = candidate_graph["entries"]["hosted"].encode()
+    for name, row in candidate_rows.items():
+        if name in replaceable or name in export_media or fingerprint(planned[name]) == row:
+            continue
+        original = raw_file(run / "public" / name)
+        if name == "_headers":
+            require(
+                planned[name] == original or noindex_everywhere(planned[name]) == original,
+                "Replanning changed candidate headers",
+            )
+            continue
+        require(
+            name == "browser-shell.html" or name.endswith(".html") and candidate_entry in original,
+            "Unexpected difference from the candidate: " + name,
+        )
     return plan, ready
 
 
@@ -328,6 +377,18 @@ def prepare(args, *, rehearsal=False):
         "Not enough free disk space",
     )
     catalog = rehearsal and args.kind == "catalog"
+    if catalog:
+        require(
+            not any(
+                getattr(args, key, False)
+                for key in (
+                    "allow_headers_change",
+                    "allow_redirects_change",
+                    "allow_invitation_change",
+                )
+            ),
+            "Catalog rehearsals do not accept policy opt-ins",
+        )
     refresh = (
         None
         if catalog
@@ -394,12 +455,13 @@ def prepare(args, *, rehearsal=False):
     pending["manifest.json"] = raw_file(
         (checked(args.run) if catalog else base) / "public" / "manifest.json"
     )
-    tool.finalize_sitemap_dates(pending, plan.assets, base / "public", args.release_date)
+    if not catalog:
+        tool.finalize_sitemap_dates(pending, plan.assets, base / "public", args.release_date)
     redirects = tool.release_redirects(
         pending.get("_redirects"),
         raw_file(base / "public" / "_redirects") if "_redirects" in prior else None,
         prior.keys() | pending.keys(),
-        add=args.allow_redirects_change,
+        add=False if catalog else args.allow_redirects_change,
         kept_may_change=catalog,
     )
     if redirects is not None:
@@ -410,6 +472,9 @@ def prepare(args, *, rehearsal=False):
         pending["_headers"],
         raw_file(base / "public" / "_headers") if "_headers" in prior else None,
         base_is_staging,
+    )
+    require(
+        not catalog or headers_change in ("same", "noindex line only"), "Catalog headers changed"
     )
     # What makes this a staging site, read back from what will be written.
     entry = graph["entries"]["hosted"]

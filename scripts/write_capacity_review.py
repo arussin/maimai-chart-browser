@@ -349,6 +349,7 @@ def worker_review():
         raise SystemExit("The live release does not demonstrate capacity above the default")
 
     try:
+        site_worker.production_deployment(deployment)
         mode = site_worker.production_base(Path(live_release), preparation, state)
         site_worker.worker_identity(
             preparation,

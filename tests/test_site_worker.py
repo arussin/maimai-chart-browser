@@ -112,6 +112,8 @@ class WorkerOnlyHosting(unittest.TestCase):
                     else "Only production"
                     if changes.get("environment") == "unknown"
                     or changes.get("release_mode", "") is None
+                    else "Hosting environment differs"
+                    if changes.get("environment") == "staging-rehearsal"
                     else "timezone"
                     if field == "observed_at" and changes[field] == "2026-12-01T11:55:00"
                     else "maximum age"

@@ -7,6 +7,7 @@ import sys
 import unittest
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from scripts import prepare_interface_release as tool
@@ -91,7 +92,35 @@ class StagingFlows(unittest.TestCase):
         }
         for name in ("comparison", "browser"):
             path = self.root / (name + ".json")
-            self.replace(path, {"invented": "offline acceptance fixture"})
+            value = {"invented": "offline acceptance fixture"}
+            if name == "comparison":
+                from scripts import compare_hosting as comparison
+
+                cases = self.root / "baseline-cases.json"
+                comparison.main(
+                    [
+                        "cases",
+                        "--public",
+                        str(self.base / "public"),
+                        "--inventory",
+                        str(self.base / "inventory.json.gz"),
+                        "--output",
+                        str(cases),
+                    ]
+                )
+                document = tool.read(cases)
+                selected = comparison.select_cases(document, "sweep")
+                # Offline summary of an invented complete capture, using the real
+                # report/coverage writers and the standalone tool's unedited site.
+                run = comparison.Run(
+                    {"base": staging.STAGING_ORIGIN, "set": "sweep"},
+                    {case["name"]: {} for case in selected},
+                    {},
+                )
+                value = comparison.report(
+                    [], [], comparison.coverage_of(document, selected, {"host": run})
+                )
+            self.replace(path, value)
             evidence[name] = {"path": path.name, "sha256": driver.digest(path)}
         self.replace(proof, evidence)
         spec = {
@@ -150,7 +179,12 @@ class StagingFlows(unittest.TestCase):
             else self.VERSION,
             "inventory_sha256": tool.read(self.release / "driver.json")["inventory_sha256"],
         }
-        for name in ("comparison", "browser", "deployment_status", "convergence"):
+        required = (
+            ("comparison", "browser")
+            if stage == "worker-version"
+            else ("comparison", "deployment_status", "convergence")
+        )
+        for name in required:
             relative = "owner-evidence/" + stage + "-" + name + ".json"
             self.replace(self.release / relative, {"fictional": True})
             evidence[name] = {"path": relative, "sha256": driver.digest(self.release / relative)}
@@ -202,6 +236,544 @@ class StagingFlows(unittest.TestCase):
         self.assertNotIn("transition_acceptance_sha256", record)
         self.assertIn("staging_waivers_sha256", record)
         driver.retain(self.release, self.root / "catalog.zip", self.root)
+
+    def next_spec(self):
+        spec = {
+            **self.spec,
+            "base_release": str(self.release),
+            "release": str(self.root / "next"),
+            "worker": {**self.spec["worker"], "base_version": self.VERSION},
+            "observed_manifest": str(self.release / "public/manifest.json"),
+            "hosting_check": str(self.fresh_hosting()),
+        }
+        spec.pop("staging_baseline_checks", None)
+        return spec
+
+    def test_catalog_is_the_next_rehearsal_base(self):
+        self.forward("catalog")
+        spec = self.next_spec()
+        spec.update(kind="interface", base_commit=spec["expected_commit"])
+        spec.pop("run")
+        spec.pop("export_artwork_source")
+        self.replace(self.root / "next.json", spec)
+        driver.prepare(self.root / "next.json")
+        self.assertEqual(driver.load(self.root / "next")[1]["spec"]["kind"], "interface")
+        self.assertNotIn(
+            "manual-baseline-lineage", tool.read(self.root / "next/staging-waivers.json")
+        )
+
+    def test_unedited_standalone_baseline_is_accepted(self):
+        self.prepare()
+        before = staging_fixtures.tree(self.base)
+        staging_rehearsal.validate_base(self.spec)
+        self.assertEqual(staging_fixtures.tree(self.base), before)
+        self.assertIn("manual-baseline-lineage", tool.read(self.release / "staging-waivers.json"))
+
+    def test_default_hosting_rejects_valid_staging_pro(self):
+        self.prepare()
+        site_worker.worker_only_hosting(
+            self.hosting_path, self.worker, tool.now(), environment="staging-rehearsal"
+        )
+        with self.assertRaisesRegex(ValueError, "environment differs"):
+            site_worker.worker_only_hosting(self.hosting_path, self.worker, tool.now())
+
+    def test_direct_production_preparation_rejects_staging_hosting(self):
+        self.prepare()
+        args = SimpleNamespace(
+            release_mode="worker-only",
+            environment="production",
+            worker=self.worker,
+            hosting_check=self.hosting_path,
+            transition_acceptance=self.acceptance,
+            observed_manifest=self.base / "public/manifest.json",
+        )
+        with self.assertRaisesRegex(ValueError, "environment differs"):
+            tool.preparation_hosting(args, self.base)
+
+    def test_validate_base_requires_fixed_worker_first(self):
+        self.prepare()
+        spec = {**self.spec, "worker": {**self.spec["worker"], "name": "maimai-party-site"}}
+        with self.assertRaisesRegex(ValueError, "Staging Worker name required"):
+            staging_rehearsal.validate_base(spec)
+
+    def test_rehearsal_marker_without_build_receipt(self):
+        self.prepare()
+        (self.release / "planner-input/staging-build.json").unlink()
+        self.assertTrue(tool.is_staging_site(self.release))
+
+    def test_manual_waiver_on_second_base_refused(self):
+        self.forward()
+        spec = self.next_spec()
+        spec["staging_baseline_checks"] = self.spec["staging_baseline_checks"]
+        with self.assertRaisesRegex(ValueError, "cannot use the manual baseline waiver"):
+            staging_rehearsal.validate_base(spec)
+
+    def test_saved_manifest_bytes_must_equal_base(self):
+        self.prepare()
+        saved = self.root / "saved-manifest.json"
+        saved.write_bytes(tool.raw_file(self.base / "public/manifest.json") + b"\n")
+        hosting = tool.read(self.hosting_path)
+        hosting["live_manifest_sha256"] = driver.digest(saved)
+        self.replace(self.hosting_path, hosting)
+        args = SimpleNamespace(**{**self.spec, "observed_manifest": saved})
+        with self.assertRaisesRegex(ValueError, "Saved staging manifest differs"):
+            staging_rehearsal.prepare(args)
+
+    def test_staging_prepare_refuses_production_hosting(self):
+        self.prepare()
+        hosting = tool.read(self.hosting_path)
+        hosting["environment"] = "production"
+        self.replace(self.hosting_path, hosting)
+        with self.assertRaisesRegex(ValueError, "environment differs"):
+            staging_rehearsal.prepare(SimpleNamespace(**self.spec))
+
+    def evidence_refusal(self, consumer, damage):
+        self.prepare()
+        receipt = self.run_stage("worker-version", record=False)
+        path = self.checks("worker-version")
+        checks = tool.read(path)
+        if consumer == "status":
+            driver.record(
+                self.release,
+                "worker-version",
+                None,
+                path,
+                driver.clock().isoformat(),
+                "fixture owner",
+                self.VERSION,
+                receipt,
+            )
+        reference = checks["staging_evidence"]["browser"]
+        if damage == "escape":
+            reference["path"] = "owner-evidence/../../browser.json"
+        elif damage == "missing":
+            (self.release / reference["path"]).unlink()
+        else:
+            (self.release / reference["path"]).write_bytes(b"later overwrite")
+        if consumer == "status":
+            record = tool.read(self.release / "worker-version.json")
+            record["checks"] = checks
+            self.replace(self.release / "worker-version.json", record)
+            with self.assertRaises((ValueError, FileNotFoundError)):
+                driver.status(self.release)
+        else:
+            self.replace(path, checks)
+            with self.assertRaises((ValueError, FileNotFoundError)):
+                driver.record(
+                    self.release,
+                    "worker-version",
+                    None,
+                    path,
+                    driver.clock().isoformat(),
+                    "fixture owner",
+                    self.VERSION,
+                    receipt,
+                )
+
+    def baseline_refusal(self, change):
+        self.prepare()
+        proof_path = Path(self.spec["staging_baseline_checks"])
+        proof = tool.read(proof_path)
+        expected = "Manual baseline checks differ"
+        if change == "extra-key":
+            proof["unexpected"] = True
+        elif change == "not-object":
+            proof = []
+        elif change in ("worker-version.json", "production-gate.json", "unrelated"):
+            self.replace(self.base / change, {})
+            expected = "partial driver records"
+        elif change in ("absolute", "escape", "tampered"):
+            reference = proof["browser"]
+            if change == "absolute":
+                reference["path"] = str(self.root / "browser.json")
+            elif change == "escape":
+                folder = self.root / "confined-checks"
+                folder.mkdir()
+                for name in ("comparison", "browser"):
+                    shutil.copyfile(self.root / proof[name]["path"], folder / proof[name]["path"])
+                proof_path = folder / "checks.json"
+                self.spec["staging_baseline_checks"] = str(proof_path)
+                self.replace(proof_path, proof)
+                staging_rehearsal.validate_base(self.spec)
+                reference["path"] = "../browser.json"
+            else:
+                (self.root / reference["path"]).write_bytes(b"tampered")
+            expected = "Unsafe|relative|evidence changed|path"
+        elif change == "before-deployment":
+            proof["observed_at"] = "2020-01-01T00:00:00+00:00"
+            expected = "predate"
+        elif change == "preparation-worker":
+            prepared = tool.read(self.base / "preparation.json")
+            prepared["worker"] = "maimai-party-site"
+            self.replace(self.base / "preparation.json", prepared)
+            proof["preparation_sha256"] = driver.digest(self.base / "preparation.json")
+            expected = "Baseline Worker differs"
+        elif change in ("base-browser-page", "browser-manifest"):
+            prepared = tool.read(self.base / "preparation.json")
+            if change == "base-browser-page":
+                prepared["pages"]["of_those_starting_the_base_browser"] = 1
+                expected = "pages starting the base browser"
+            else:
+                path = self.base / "planner-input/staging-build.json"
+                build = tool.read(path)
+                build["staging_manifest_sha256"] = "a" * 64
+                self.replace(path, build)
+                prepared["staging_browser"]["receipt_sha256"] = driver.digest(path)
+                expected = "Staging browser receipt differs"
+            self.replace(self.base / "preparation.json", prepared)
+            proof["preparation_sha256"] = driver.digest(self.base / "preparation.json")
+        else:
+            report_path = self.root / proof["comparison"]["path"]
+            report = tool.read(report_path)
+            expected = "Baseline comparison"
+            if change == "comparison-failed":
+                report["passed"] = False
+            elif change == "comparison-unexplained":
+                report["unexplained"] = 1
+            elif change == "comparison-inventory":
+                report["coverage"]["release"]["sha256"] = "a" * 64
+            elif change == "comparison-sample":
+                report["coverage"]["hosts"]["host"]["set"] = "sample"
+            elif change == "comparison-origin":
+                report["coverage"]["hosts"]["host"]["base"] = "https://maimai.party"
+            elif change == "comparison-partial":
+                report["coverage"]["hosts"]["host"]["rows"] -= 1
+            elif change == "comparison-pair":
+                report["coverage"]["hosts"]["candidate"] = report["coverage"]["hosts"].pop("host")
+            else:
+                raise AssertionError(change)
+            self.replace(report_path, report)
+            proof["comparison"]["sha256"] = driver.digest(report_path)
+        self.replace(proof_path, proof)
+        with self.assertRaisesRegex(ValueError, expected):
+            staging_rehearsal.validate_base(self.spec)
+
+    def test_reused_base_rechecks_waivers(self):
+        self.forward()
+        spec = self.next_spec()
+        self.replace(self.release / "staging-waivers.json", {})
+        with self.assertRaisesRegex(ValueError, "waivers changed"):
+            staging_rehearsal.validate_base(spec)
+
+    def test_reused_base_rechecks_baseline_evidence(self):
+        self.forward()
+        spec = self.next_spec()
+        (self.release / "staging-baseline-browser").write_bytes(b"changed retained baseline")
+        with self.assertRaisesRegex(ValueError, "Retained baseline evidence changed"):
+            staging_rehearsal.validate_base(spec)
+
+    def reused_evidence_refusal(self, stage):
+        self.forward()
+        spec = self.next_spec()
+        name = "worker-version.json" if stage == "worker-version" else "worker-deployment.json"
+        record = tool.read(self.release / name)
+        reference = record["checks"]["staging_evidence"]["comparison"]
+        (self.release / reference["path"]).write_bytes(b"changed after retention")
+        with self.assertRaisesRegex(ValueError, "evidence changed"):
+            staging_rehearsal.validate_base(spec)
+
+    def evidence_shape_refusal(self, change):
+        state = self.prepare()
+        checks = tool.read(self.checks("worker-version"))
+        if change == "checks-list":
+            checks = []
+        elif change == "evidence-list":
+            checks["staging_evidence"] = []
+        else:
+            checks["staging_evidence"]["extra"] = {"path": "outside", "sha256": "a" * 64}
+        with self.assertRaisesRegex(ValueError, "object|fields"):
+            staging_rehearsal.check_evidence(
+                self.release, state, checks, "worker-version", self.VERSION
+            )
+
+    def route_refusal(self, consumer):
+        self.prepare()
+        if consumer == "record":
+            receipt = self.forward(record=False)
+            value = tool.read(receipt)
+            snapshot = next(
+                path
+                for path in worker_release.command_paths(self.release)
+                if tool.read(path) == value
+            )
+            value["worker_observed"]["worker"]["routes"].append("maimai.party/*")
+            self.replace(receipt, value)
+            # The recorder retains the same receipt twice. Keep those copies equal
+            # so only the observation's production route can cause the refusal.
+            self.replace(snapshot, value)
+        elif consumer == "runnable":
+            self.run_stage("worker-version")
+            self.gate()
+        hosting = tool.read(self.hosting_path)
+        hosting["worker"]["routes"].append("maimai.party/*")
+        self.replace(self.hosting_path, hosting)
+        with self.assertRaisesRegex(ValueError, "route that reaches production"):
+            if consumer == "prepare":
+                self.replace(
+                    self.root / "route-spec.json", {**self.spec, "release": str(self.root / "bad")}
+                )
+                driver.prepare(self.root / "route-spec.json")
+            elif consumer == "runnable":
+                driver.runnable(self.release, "worker-deploy", self.hosting_path)
+            else:
+                self.record("worker-deploy", receipt)
+
+    def target_refusal(self, field, value):
+        state = self.prepare()
+        hosting = tool.read(self.hosting_path)
+        if field == "worker":
+            hosting["worker"]["name"] = value
+        else:
+            hosting[field] = value
+        self.replace(self.hosting_path, hosting)
+        with self.assertRaisesRegex(ValueError, "differs|supported|another Worker"):
+            site_worker.checked_hosting(
+                self.hosting_path, state["spec"]["worker"], driver.target_host(state), tool.now()
+            )
+
+    def test_cut_short_upload_cannot_be_recorded(self):
+        from scripts import run_release_command as runner
+
+        self.prepare()
+        receipt = self.root / "cut-short-upload.json"
+        with patch.object(runner.subprocess, "Popen", side_effect=fixtures.CutShort):
+            self.assertEqual(runner.run(self.release, "worker-version", receipt, echo=False), 130)
+        self.assertEqual(tool.read(receipt)["outcome"], "interrupted")
+        with self.assertRaisesRegex(ValueError, "not recorded as completed"):
+            self.record("worker-version", receipt)
+
+    def test_cut_short_deploy_recovers_with_history(self):
+        from scripts import run_release_command as runner
+
+        self.prepare()
+        self.run_stage("worker-version")
+        self.gate()
+        receipt = self.root / "cut-short-deploy.json"
+        with patch.object(runner.subprocess, "Popen", side_effect=fixtures.CutShort):
+            self.assertEqual(
+                runner.run(
+                    self.release, "worker-deploy", receipt, self.fresh_hosting(), echo=False
+                ),
+                130,
+            )
+        self.assertEqual(tool.read(receipt)["outcome"], "interrupted")
+        self.live = self.VERSION
+        self.gate(
+            "worker-rollback",
+            recovery=True,
+            history="Invented history: interrupted deploy replaced base",
+        )
+        self.run_stage("worker-rollback", target=self.worker["base_version"])
+
+    def test_interface_refuses_export_artwork_input(self):
+        self.prepare()
+        spec = {**self.spec, "export_artwork_source": str(self.base / "public")}
+        with self.assertRaisesRegex(ValueError, "Missing or unknown"):
+            driver.validate_spec(spec)
+
+    def test_catalog_refuses_policy_optins_and_invalid_commit(self):
+        self.prepare("catalog")
+        for field in ("allow_headers_change", "allow_redirects_change", "allow_invitation_change"):
+            with self.subTest(field=field):
+                with self.assertRaisesRegex(ValueError, "Missing or unknown"):
+                    driver.validate_spec({**self.spec, field: True})
+        with self.assertRaisesRegex(ValueError, "full commit SHA"):
+            driver.validate_spec({**self.spec, "base_commit": "invalid"})
+
+    def test_staging_folder_refused_by_production_worker_base(self):
+        self.forward()
+        worker = {**self.worker, "name": "maimai-party-site", "base_version": self.VERSION}
+        with self.assertRaisesRegex(
+            ValueError, "^A Worker-only base must explicitly record its production environment$"
+        ):
+            site_worker.worker_base(self.release, worker)
+
+    def test_production_base_refused_by_validate_base(self):
+        self.prepare()
+        with self.assertRaisesRegex(ValueError, "must be a staging site"):
+            staging_rehearsal.validate_base({**self.spec, "base_release": str(self.root / "base")})
+
+    def production_spec(self):
+        spec = {
+            key: value
+            for key, value in self.spec.items()
+            if key not in ("staging_baseline_checks", "staging_browser", "release_date")
+        }
+        spec.update(
+            environment="production",
+            transition_acceptance=str(self.acceptance),
+            base_release=str(self.root / "base"),
+            release=str(self.root / "production-candidate"),
+            worker={**spec["worker"], "name": "maimai-party-site"},
+        )
+        hosting = tool.read(self.hosting_path)
+        hosting.update(
+            environment="production",
+            host="maimai.party",
+            zone_plan="Free Website",
+            live_manifest_sha256=driver.digest(self.root / "base/public/manifest.json"),
+        )
+        hosting["worker"].update(name="maimai-party-site", routes=["maimai.party/*"])
+        self.replace(self.root / "production-hosting.json", hosting)
+        spec["hosting_check"] = str(self.root / "production-hosting.json")
+        spec["observed_manifest"] = str(self.root / "base/public/manifest.json")
+        return spec
+
+    def test_driver_prepare_refuses_rehearsal_base(self):
+        self.forward()
+        spec = self.production_spec()
+        # Establish that every specification input is admitted with the retained
+        # production fixture, then change just the base folder.
+        driver.validate_spec(spec)
+        tool.preparation_hosting(
+            SimpleNamespace(**{**spec, "worker": driver.preparation_worker(spec)}),
+            Path(spec["base_release"]),
+        )
+        spec["base_release"] = str(self.release)
+        path = self.root / "production-spec.json"
+        self.replace(path, spec)
+        with self.assertRaisesRegex(
+            ValueError, "^A Worker-only base must explicitly record its production environment$"
+        ):
+            driver.prepare(path)
+
+    def test_production_hosting_cannot_turn_rehearsal_into_capacity(self):
+        self.forward()
+        hosting = tool.read(self.fresh_hosting())
+        hosting.update(environment="production", host="maimai.party", zone_plan="Free Website")
+        hosting["worker"].update(name="maimai-party-site", routes=["maimai.party/*"])
+        self.replace(self.hosting_path, hosting)
+        with self.assertRaisesRegex(
+            SystemExit, "not at the version the live release folder records"
+        ):
+            self.capacity_review(
+                self.hosting_path, self.release, self.root / "production-review", "--worker"
+            )
+
+    def test_baseline_copy_uses_the_bytes_validated(self):
+        self.prepare()
+        proof = Path(self.spec["staging_baseline_checks"])
+        original = tool.read(proof)
+        browser_path = proof.parent / original["browser"]["path"]
+        before = browser_path.read_bytes()
+        assemble = staging.prepare
+
+        def race(args, **kwargs):
+            browser_path.write_bytes(b"changed after validation")
+            return assemble(args, **kwargs)
+
+        spec = {**self.spec, "release": str(self.root / "snapshot-candidate")}
+        self.replace(self.root / "snapshot-spec.json", spec)
+        with patch.object(staging, "prepare", side_effect=race):
+            driver.prepare(self.root / "snapshot-spec.json")
+        self.assertEqual(
+            (self.root / "snapshot-candidate/staging-baseline-browser").read_bytes(), before
+        )
+
+    def test_catalog_plan_refusals(self):
+        self.prepare("catalog")
+        run = Path(self.spec["run"])
+        ready_path = run / "ready.json"
+        original = tool.read(ready_path)
+        _, browser, receipt = staging.staging_browser(self.spec["staging_browser"])
+        for index, (key, value, message) in enumerate(
+            (
+                ("status", "blocked", "not ready"),
+                ("base_catalog_version", "another", "another staging base"),
+                ("implementation_hash", "a" * 64, "source differs"),
+                ("attempt_sha256", "a" * 64, "attempt changed"),
+                ("catalog_version", "another", "versions differ"),
+            )
+        ):
+            with self.subTest(key=key):
+                self.replace(ready_path, {**original, key: value})
+                args = SimpleNamespace(**self.spec)
+                with self.assertRaisesRegex(ValueError, message):
+                    staging.catalog_plan(
+                        args, self.base, self.root / f"replan-{index}", browser, receipt
+                    )
+        self.replace(ready_path, original)
+
+    def test_catalog_replan_refuses_lost_or_changed_candidate_bytes(self):
+        self.prepare("catalog")
+        run = Path(self.spec["run"])
+        ready_path = run / "ready.json"
+        original = tool.read(ready_path)
+        _, browser, receipt = staging.staging_browser(self.spec["staging_browser"])
+        for index, name in enumerate(("candidate-extra.json", "robots.txt", "manifest.json")):
+            path = run / "public" / name
+            old = path.read_bytes() if path.exists() else None
+            if name == "manifest.json":
+                self.replace(path, {**json.loads(old), "invented": True})
+            else:
+                path.write_bytes(b"invented changed candidate bytes")
+            ready = json.loads(json.dumps(original))
+            ready["files"][name] = tool.fingerprint(path.read_bytes())
+            self.replace(ready_path, ready)
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(
+                    ValueError, "lost a candidate path|Unexpected difference|Staging replan changed"
+                ):
+                    staging.catalog_plan(
+                        SimpleNamespace(**self.spec),
+                        self.base,
+                        self.root / f"changed-{index}",
+                        browser,
+                        receipt,
+                    )
+            if old is None:
+                path.unlink()
+            else:
+                path.write_bytes(old)
+        self.replace(ready_path, original)
+
+    def test_catalog_keeps_planner_sitemap_dates(self):
+        self.prepare("catalog")
+        spec = {**self.spec, "release": str(self.root / "catalog-dates")}
+        self.replace(self.root / "catalog-dates.json", spec)
+        with patch.object(
+            tool, "finalize_sitemap_dates", side_effect=AssertionError("interface dating")
+        ):
+            driver.prepare(self.root / "catalog-dates.json")
+        run = Path(self.spec["run"])
+        for name in ("sitemap.xml", "sitemap-pages.xml"):
+            self.assertEqual(
+                (self.root / "catalog-dates/public" / name).read_bytes(),
+                (run / "public" / name).read_bytes(),
+            )
+
+    def test_catalog_artwork_paths_and_completeness(self):
+        from maimai_intelligence import export_artwork
+
+        self.prepare("catalog")
+        args = SimpleNamespace(**self.spec)
+        _, browser, receipt = staging.staging_browser(self.spec["staging_browser"])
+        name = "media/fictional-export.webp"
+        for index, damage in enumerate(("relative", "redirect", "missing")):
+            chosen = "../fictional-export.webp" if damage == "relative" else name
+            checked = staging.checked
+
+            def redirected(path, damage=damage, checked=checked):
+                if damage == "redirect" and Path(path).name == "fictional-export.webp":
+                    return self.root / "outside.webp"
+                return checked(path)
+
+            with (
+                self.subTest(damage=damage),
+                patch.object(
+                    export_artwork,
+                    "read_export_artwork_manifest",
+                    return_value={"assets": {chosen: {}}},
+                ),
+                patch.object(staging, "checked", side_effect=redirected),
+                self.assertRaisesRegex(
+                    ValueError,
+                    "Invalid artifact path|Export media escaped|Export artwork is incomplete",
+                ),
+            ):
+                staging.catalog_plan(
+                    args, self.base, self.root / f"artwork-{index}", browser, receipt
+                )
 
     def test_closed_targets_and_production_route_refusal(self):
         state = self.prepare()
@@ -365,6 +937,99 @@ class StagingFlows(unittest.TestCase):
         self.live = self.VERSION
         self.gate("worker-rollback", recovery=True, history="invented saved deployment history")
         self.run_stage("worker-rollback", target=self.worker["base_version"])
+
+    def test_not_started_upload_and_deploy(self):
+        from scripts import run_release_command as runner
+
+        self.prepare()
+        for stage in ("worker-version", "worker-deploy"):
+            if stage == "worker-deploy":
+                self.run_stage("worker-version")
+                self.gate()
+            receipt = self.root / (stage + "-not-started.json")
+            with patch.object(runner.subprocess, "Popen", side_effect=OSError("invented failure")):
+                self.assertEqual(
+                    runner.run(
+                        self.release,
+                        stage,
+                        receipt,
+                        self.fresh_hosting() if stage == "worker-deploy" else None,
+                        echo=False,
+                    ),
+                    127,
+                )
+            self.assertEqual(tool.read(receipt)["outcome"], "not-started")
+            with self.assertRaisesRegex(ValueError, "not recorded as completed"):
+                self.record(stage, receipt)
+
+
+def refusal_case(method, *args):
+    def test(self):
+        getattr(self, method)(*args)
+
+    return test
+
+
+for consumer in ("record", "status"):
+    for damage in ("missing", "escape", "overwritten"):
+        setattr(
+            StagingFlows,
+            f"test_{consumer}_evidence_{damage}",
+            refusal_case("evidence_refusal", consumer, damage),
+        )
+for change in (
+    "extra-key",
+    "not-object",
+    "worker-version.json",
+    "production-gate.json",
+    "unrelated",
+    "absolute",
+    "escape",
+    "tampered",
+    "before-deployment",
+    "preparation-worker",
+    "base-browser-page",
+    "browser-manifest",
+    "comparison-failed",
+    "comparison-unexplained",
+    "comparison-inventory",
+    "comparison-sample",
+    "comparison-origin",
+    "comparison-partial",
+    "comparison-pair",
+):
+    setattr(
+        StagingFlows,
+        "test_baseline_" + change.replace("-", "_").replace(".", "_"),
+        refusal_case("baseline_refusal", change),
+    )
+for stage in ("worker-version", "worker-deploy"):
+    setattr(
+        StagingFlows,
+        "test_reused_" + stage.replace("-", "_") + "_evidence",
+        refusal_case("reused_evidence_refusal", stage),
+    )
+for change in ("checks-list", "evidence-list", "extra"):
+    setattr(
+        StagingFlows,
+        "test_evidence_" + change.replace("-", "_"),
+        refusal_case("evidence_shape_refusal", change),
+    )
+
+for consumer in ("prepare", "runnable", "record"):
+    setattr(
+        StagingFlows, "test_production_route_" + consumer, refusal_case("route_refusal", consumer)
+    )
+for field, value in (
+    ("host", "maimai.party"),
+    ("worker", "maimai-party-site"),
+    ("zone_name", "staging.maimai.party"),
+    ("release_mode", "both-hosts"),
+    ("zone_plan", "Unknown plan"),
+):
+    setattr(
+        StagingFlows, "test_staging_target_" + field, refusal_case("target_refusal", field, value)
+    )
 
 
 if __name__ == "__main__":

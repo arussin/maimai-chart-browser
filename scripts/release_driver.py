@@ -202,7 +202,7 @@ def loaded_library():
     return Path(library.__file__).resolve()
 
 
-def validate_worker(worker, base_release=None, *, mode="both-hosts"):
+def validate_worker(worker, base_release=None, *, mode="both-hosts", environment="production"):
     """The worker section: which Worker, on which account, replacing which version, and
     whether it already answers the production hostname. When a release is prepared, the
     version is also held against what its base release recorded."""
@@ -210,6 +210,10 @@ def validate_worker(worker, base_release=None, *, mode="both-hosts"):
     if mode == "worker-only":
         fields.add("zone_id")
         tool.require(isinstance(worker, dict), "Expected a worker section")
+        if environment == "production":
+            tool.require(
+                worker.get("name") == "maimai-party-site", "Production Worker name required"
+            )
         tool.require(
             worker.get("serves_production", True) is True, "Worker-only must serve production"
         )
@@ -300,13 +304,10 @@ def validate_spec(spec):
         else {"git"}
     ) | {"worker", "web_analytics_token", "without_web_analytics"}
     if staging:
-        optional |= {
-            "staging_baseline_checks",
-            "allow_headers_change",
-            "allow_redirects_change",
-            "allow_invitation_change",
-        }
+        optional |= {"staging_baseline_checks"}
         optional -= {"web_analytics_token", "without_web_analytics"}
+        if kind == "interface":
+            optional.discard("export_artwork_source")
     tool.require(
         required <= spec.keys() <= required | optional, "Missing or unknown release inputs"
     )
@@ -323,7 +324,7 @@ def validate_spec(spec):
         not (spec.get("without_web_analytics") and "web_analytics_token" in spec),
         "Choose a token or without_web_analytics",
     )
-    for name in ("expected_commit", *(["base_commit"] if kind == "interface" else [])):
+    for name in ("expected_commit", *(["base_commit"] if kind == "interface" or staging else [])):
         tool.require(re.fullmatch(r"[0-9a-f]{40}", spec[name]), "Use a full commit SHA")
     if mode == "both-hosts":
         UUID(spec["base_deployment"])
@@ -353,7 +354,12 @@ def validate_spec(spec):
     if "worker" in spec:
         tool.require(isinstance(spec["worker"], dict), "Expected a worker section")
         spec["worker"] = dict(spec["worker"])
-        validate_worker(spec["worker"], None if staging else spec["base_release"], mode=mode)
+        validate_worker(
+            spec["worker"],
+            None if staging else spec["base_release"],
+            mode=mode,
+            environment=environment,
+        )
         if staging:
             from scripts import staging_rehearsal
 
@@ -580,7 +586,11 @@ def load(release):
         worker = state["spec"]["worker"]
         # The base release is not read again here: it was at preparation, and its folder
         # may since have been archived.
-        validate_worker(worker, mode="worker-only" if worker_only(state) else "both-hosts")
+        validate_worker(
+            worker,
+            mode="worker-only" if worker_only(state) else "both-hosts",
+            environment=state["spec"].get("environment", "production"),
+        )
         if worker_only(state):
             from scripts import worker_release
 

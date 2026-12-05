@@ -65,6 +65,12 @@ def capacity_binding(d, release, state):
         prepared.get("environment") == "production" and not tool.is_staging_site(release),
         "Staging cannot supply a production release chain",
     )
+    tool.require(
+        not (release / "staging-waivers.json").exists()
+        and "staging_waivers_sha256" not in prepared
+        and "staging_baseline_checks_sha256" not in prepared,
+        "Production cannot carry staging waivers or manual baseline lineage",
+    )
     capacity = {}
     if state["spec"]["kind"] == "catalog":
         from maimai_intelligence.publication_capacity import read_capacity_review

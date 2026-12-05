@@ -152,14 +152,21 @@ def valid_version(value: object) -> bool:
     )
 
 
-def worker_only_hosting(path: Path, worker: dict[str, Any], at: datetime) -> dict[str, Any]:
+def worker_only_hosting(
+    path: Path, worker: dict[str, Any], at: datetime, *, environment: str = "production"
+) -> dict[str, Any]:
     """Validate a supplied production observation, without acquiring account evidence."""
     check, digest = read_once(path, closed=True)
-    return validate_worker_only_hosting(check, digest, worker, at)
+    return validate_worker_only_hosting(check, digest, worker, at, environment=environment)
 
 
 def validate_worker_only_hosting(
-    check: dict[str, Any], digest: str, worker: dict[str, Any], at: datetime
+    check: dict[str, Any],
+    digest: str,
+    worker: dict[str, Any],
+    at: datetime,
+    *,
+    environment: str = "production",
 ) -> dict[str, Any]:
     """Validate the already closed-parsed observation that the caller will retain."""
     require(
@@ -176,7 +183,8 @@ def validate_worker_only_hosting(
         and check["schema"] == WORKER_ONLY_SCHEMA,
         "Unexpected Worker-only hosting check fields or schema",
     )
-    mode, environment = release_context(check)
+    mode, observed_environment = release_context(check)
+    require(observed_environment == environment, "Hosting environment differs from the caller")
     require(
         mode == "worker-only"
         and (environment, check["host"], worker["name"], check["zone_plan"], mode)
@@ -272,6 +280,7 @@ def worker_base(
     preparation, prepared_sha = record("preparation.json")
     state, state_sha = record("driver.json")
     deployment, _ = record("worker-deployment.json")
+    require(isinstance(deployment, dict), "Base deployment must be an object")
     if environment == "staging-rehearsal":
         require(
             preparation.get("schema") == "maimai-staging-rehearsal-1"
@@ -283,9 +292,10 @@ def worker_base(
         mode = "worker-only"
     else:
         require(environment == "production", "Unknown base environment")
+        require(worker.get("name") == "maimai-party-site", "Production Worker name required")
         mode = production_base(base, preparation, state)
+        production_deployment(deployment)
     worker_identity(preparation, worker)
-    require(isinstance(deployment, dict), "Base deployment must be an object")
     section = state.get("spec", {}).get("worker", {})
     receipt = deployment.get("receipt", {})
     require(
@@ -321,6 +331,22 @@ def worker_base(
     return preparation, rows
 
 
+def production_deployment(deployment: dict) -> None:
+    """Schema-2 retained records must explicitly bind production observations."""
+    if deployment.get("schema") != "maimai-worker-deployment-2":
+        return
+    receipt = deployment.get("receipt", {})
+    require(
+        deployment.get("environment") == "production"
+        and isinstance(receipt, dict)
+        and all(
+            isinstance(receipt.get(key), dict) and receipt[key].get("environment") == "production"
+            for key in ("preparation_observed", "worker_observed")
+        ),
+        "Production deployment and receipt observations require production environment",
+    )
+
+
 def worker_identity(preparation: dict, worker: dict) -> None:
     if release_context(preparation)[0] == "worker-only":
         recorded = preparation.get("worker")
@@ -340,7 +366,9 @@ def transition_acceptance(
     from scripts.release_files import checked, is_staging_site
 
     require(
-        preparation.get("environment", "production") == "production" and not is_staging_site(base),
+        worker.get("name") == "maimai-party-site"
+        and preparation.get("environment", "production") == "production"
+        and not is_staging_site(base),
         "Staging cannot supply production transition evidence",
     )
 

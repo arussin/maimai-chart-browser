@@ -1250,6 +1250,11 @@ class Acceptance(unittest.TestCase):
             value["receipt"]["schema"] = driver.WORKER_ONLY_RECEIPT_SCHEMA
             if name == "worker-deployment.json":
                 value["schema"] = "maimai-worker-deployment-2"
+                value["environment"] = "production"
+                value["receipt"].update(
+                    preparation_observed={"environment": "production"},
+                    worker_observed={"environment": "production"},
+                )
             (live / name).write_bytes(tool.encoded(value))
         rebind_base(live)
         original_read = site_worker.read_once
@@ -3475,6 +3480,11 @@ class WorkerOnlyPreparation(unittest.TestCase):
                 "schema": "maimai-worker-deployment-2"
                 if changes.get("release_mode") == "worker-only"
                 else "maimai-worker-deployment-1",
+                **(
+                    {"environment": "production"}
+                    if changes.get("release_mode") == "worker-only"
+                    else {}
+                ),
                 "worker": self.worker["name"],
                 "version_id": self.worker["base_version"],
                 "preparation_sha256": prepared,
@@ -3485,6 +3495,14 @@ class WorkerOnlyPreparation(unittest.TestCase):
                     "stage": "worker-deploy",
                     "outcome": "completed",
                     "exit_code": 0,
+                    **(
+                        {
+                            "preparation_observed": {"environment": "production"},
+                            "worker_observed": {"environment": "production"},
+                        }
+                        if changes.get("release_mode") == "worker-only"
+                        else {}
+                    ),
                     "observed": {
                         "deployed": {
                             "worker": self.worker["name"],
