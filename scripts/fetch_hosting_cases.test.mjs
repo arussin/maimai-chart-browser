@@ -194,12 +194,38 @@ test('POST service spellings and ambiguous paths are refused at every decoding l
     '/static%2ffile', '/static%255cfile', '/static/../file', '/static/./file',
     '/static/%2e/file', '/static/%00file', '/static/%250afile', '/static/%7ffile',
     '/static/%C2%85file', '/static/%', '/static/%GG', '/static/%C0%AF',
+    '/api;x', '/api;x/support/checkout', '/api;x/y', '/cdn-cgi;x/rum', '/cdn-cgi;x/y',
+    '/api.', '/api./x', '/api./y', '/cdn-cgi.', '/a/..;x/api',
+    '/api%3bx', '/api%2e', '/a/..%3bx/api', '/static;parameter',
+    '/%EF%BD%81pi/x', '/%EF%BD%81pi', '/%EF%BC%8E%EF%BC%8E/api',
+    '/%EF%BC%8Fapi', '/%EF%BC%BF%EF%BC%BFusage', '/%EF%BD%81sset',
+    '/%20api', '/api%20', '/%C2%A0api', '/a/%20file', '/a/file%20',
+    '/a/.file', '/a/file.', '/a/%2efile', '/a/file%2e',
+    '/#/api', '/%23/api', '/api#x', '/api%23x', '/api%3fx',
+    '/?/api', '/static?/api', '/static?x=1', '/static%3fx=1',
+    '/static/%2523/api', '/static%253Fx=1', '/static%253bparameter',
+    '/static/%C0%80', '/static/%E0%80%AF', '/static/%ED%A0%80', '/%25',
   ]) {
-    assert.throws(() => validateCases([one('post', path, { method: 'POST' })]),
-      /service address|POST path|plain request path/, path);
+    // Also exercise encoded punctuation and a further proxy decoding layer.
+    const encoded = path.replace(/[;.]/g, (character) => character === ';' ? '%3B' : '%2E');
+    for (const spelling of new Set([path, encoded, encoded.replaceAll('%', '%25')])) {
+      assert.throws(() => validateCases([one('post', spelling, { method: 'POST' })]),
+        /service address|POST path|plain request path/, spelling);
+    }
   }
   for (const path of ['/media/a.webp', '/en/songs/%E6%9B%B2/', '/%256dedia/a.webp', '/a//b']) {
     validateCases([one('post', path, { method: 'POST' })]);
+  }
+});
+
+test('every method refuses raw fragments while read queries remain allowed', () => {
+  for (const method of ['GET', 'HEAD', 'POST']) {
+    for (const path of ['/#/api', '/static#fragment', '/static#']) {
+      assert.throws(() => validateCases([one('fragment', path, { method })]), /plain request path/);
+    }
+  }
+  for (const method of ['GET', 'HEAD']) {
+    validateCases([one('query', '/static?x=1', { method })]);
   }
 });
 

@@ -17,8 +17,8 @@ def require(value, message):
 
 
 def checked(path):
-    """Plain directories are cached for this process, so callers must keep ancestors unchanged;
-    replacing a checked parent with a redirect is not detected on later checks.
+    """Keep checked directories and their ancestors unchanged throughout this process;
+    replacing a cached directory with a redirect is not detected on later checks.
     """
     path = Path(os.path.abspath(path))
     require(not str(path).startswith("\\\\"), "Use an ordinary local path")

@@ -153,10 +153,16 @@ const SERVICE_PATH = /^\/+(api|cdn-cgi)(\/|$)|^\/+__/i;
 function postPath(path, where) {
   // Check every decoding layer: a proxy and its origin may decode separately.
   for (;;) {
-    if (/%(?:2f|5c)/i.test(path) || /[\\\x00-\x1f\x7f-\x9f]/.test(path) ||
-        /(?:^|\/)\.{1,2}(?:\/|[?#]|$)/.test(path)) {
-      throw new Error(`Unsafe POST path in ${where}`);
+    const normalized = path.normalize('NFKC');
+    for (const candidate of [path, normalized]) {
+      if (/%(?:2f|5c)/i.test(candidate) || /[\\;?#\x00-\x1f\x7f-\x9f]/.test(candidate) ||
+          /(?:^|\/)\.{1,2}(?:\/|$)/.test(candidate) ||
+          candidate.split('/').some((segment) => /^[.\s]|[.\s]$/u.test(segment))) {
+        throw new Error(`Unsafe POST path in ${where}`);
+      }
+      if (SERVICE_PATH.test(candidate)) throw new Error(`POST to a service address in ${where}`);
     }
+    if (normalized !== path) throw new Error(`Unsafe POST path in ${where}`);
     let decoded;
     try { decoded = decodeURIComponent(path); }
     catch { throw new Error(`Undecodable POST path in ${where}`); }
@@ -164,7 +170,7 @@ function postPath(path, where) {
     path = decoded;
   }
   // Dot segments and backslashes have already been refused rather than repaired.
-  return path.split(/[?#]/, 1)[0].replace(/\/+/g, '/').toLowerCase();
+  return path.replace(/\/+/g, '/').toLowerCase();
 }
 
 export function validateCases(cases) {
@@ -175,7 +181,7 @@ export function validateCases(cases) {
     if (typeof item?.name !== 'string' || !item.name || names.has(item.name)) throw new Error(`Missing or repeated name: ${where}`);
     names.add(item.name);
     if (!METHODS.has(item.method)) throw new Error(`Method not allowed in ${where}: ${item.method}`);
-    if (typeof item.path !== 'string' || !/^\/(?!\/)[\x21-\x7e]*$/.test(item.path)) throw new Error(`Not a plain request path in ${where}`);
+    if (typeof item.path !== 'string' || !/^\/(?!\/)[\x21-\x22\x24-\x7e]*$/.test(item.path)) throw new Error(`Not a plain request path in ${where}`);
     if (item.method === 'POST' && SERVICE_PATH.test(postPath(item.path, where))) throw new Error(`POST to a service address in ${where}`);
     for (const [name, value] of Object.entries(item.headers || {})) {
       if (!CASE_HEADERS.has(name.toLowerCase()) || typeof value !== 'string' || /[\r\n]/.test(value)) throw new Error(`Header not allowed in ${where}: ${name}`);

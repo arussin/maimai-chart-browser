@@ -3671,6 +3671,21 @@ class WorkerOnlyPreparation(unittest.TestCase):
             data.prepare(args)
         self.assertFalse(args.release.exists())
 
+    def test_production_base_requires_explicit_kind_before_inventory(self):
+        from scripts import site_worker
+
+        for arguments in ({}, {"kind": None}, {"kind": "unknown"}, {"kind": "catalog"}):
+            with (
+                self.subTest(arguments=arguments),
+                patch.object(site_worker, "bound_inventory") as inventory,
+                self.assertRaisesRegex(ValueError, "requires kind|interface transition"),
+            ):
+                site_worker.worker_base(self.base, self.worker, **arguments)
+            inventory.assert_not_called()
+        with patch.object(site_worker, "bound_inventory", return_value={}) as inventory:
+            site_worker.worker_base(self.base, self.worker, kind="interface")
+            inventory.assert_called_once()
+
     def test_preparation_requires_every_worker_gate_before_writing(self):
         from scripts import prepare_data_release as data
 
@@ -3706,14 +3721,16 @@ class WorkerOnlyPreparation(unittest.TestCase):
             path.unlink()
             try:
                 for module in (tool, data):
+                    message = "Expected a regular file"
+                    if file == "inventory.json.gz":
+                        message = (
+                            "interface transition before a catalog release"
+                            if module is data
+                            else "has no inventory"
+                        )
                     with (
                         self.subTest(missing=file, module=module.__name__),
-                        self.assertRaisesRegex(
-                            ValueError,
-                            "has no inventory"
-                            if file == "inventory.json.gz"
-                            else "Expected a regular file",
-                        ),
+                        self.assertRaisesRegex(ValueError, message),
                     ):
                         module.prepare(self.arguments(run=self.root))
                     self.assertFalse((self.root / "candidate").exists())
@@ -3777,7 +3794,7 @@ class WorkerOnlyPreparation(unittest.TestCase):
                     self.subTest(file=file, message=message),
                     self.assertRaisesRegex(ValueError, message),
                 ):
-                    tool.preparation_hosting(self.arguments(), self.base)
+                    tool.preparation_hosting(self.arguments(), self.base, kind="interface")
             finally:
                 for saved, raw in snapshots.items():
                     saved.write_bytes(raw)
@@ -3790,7 +3807,7 @@ class WorkerOnlyPreparation(unittest.TestCase):
                 self.subTest(missing=field),
                 self.assertRaisesRegex(ValueError, "Invalid Worker-only transition"),
             ):
-                tool.preparation_hosting(self.arguments(), self.base)
+                tool.preparation_hosting(self.arguments(), self.base, kind="interface")
         for changes in (
             {"extra": True},
             {"approved_by": "someone else"},
@@ -3816,7 +3833,7 @@ class WorkerOnlyPreparation(unittest.TestCase):
                 else "Invalid Worker-only transition"
             )
             with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, message):
-                tool.preparation_hosting(self.arguments(), self.base)
+                tool.preparation_hosting(self.arguments(), self.base, kind="interface")
         self.replace(self.acceptance, original)
         digest = driver.digest(self.acceptance)
         self.bind_base(
@@ -3825,7 +3842,7 @@ class WorkerOnlyPreparation(unittest.TestCase):
             transition_acceptance_sha256=digest,
         )
         with self.assertRaisesRegex(ValueError, "explicitly record"):
-            tool.preparation_hosting(self.arguments(), self.base)
+            tool.preparation_hosting(self.arguments(), self.base, kind="interface")
         for schema in ("maimai-interface-release-2", "maimai-data-release-2"):
             self.bind_base(
                 schema=schema,
@@ -3834,7 +3851,7 @@ class WorkerOnlyPreparation(unittest.TestCase):
                 transition_acceptance_sha256=digest,
             )
             self.assertEqual(
-                tool.preparation_hosting(self.arguments(), self.base)[1][
+                tool.preparation_hosting(self.arguments(), self.base, kind="interface")[1][
                     "transition_acceptance_sha256"
                 ],
                 digest,
@@ -3846,7 +3863,7 @@ class WorkerOnlyPreparation(unittest.TestCase):
             transition_acceptance_sha256="f" * 64,
         )
         with self.assertRaisesRegex(ValueError, "another transition"):
-            tool.preparation_hosting(self.arguments(), self.base)
+            tool.preparation_hosting(self.arguments(), self.base, kind="interface")
 
     def test_receipt_identity_staging_and_redirect_refusals(self):
         import stat
@@ -3867,13 +3884,13 @@ class WorkerOnlyPreparation(unittest.TestCase):
                 self.subTest(observed=observed),
                 self.assertRaisesRegex(ValueError, "deployment, account, version"),
             ):
-                site_worker.worker_base(self.base, self.worker)
+                site_worker.worker_base(self.base, self.worker, kind="interface")
         self.replace(deployed_path, original)
         marker = self.base / "planner-input" / tool.STAGING_BROWSER_RECEIPT
         marker.parent.mkdir(exist_ok=True)
         marker.write_bytes(b"{}")
         with self.assertRaisesRegex(ValueError, "staging site cannot"):
-            tool.preparation_hosting(self.arguments(), self.base)
+            tool.preparation_hosting(self.arguments(), self.base, kind="interface")
         marker.unlink()
         inventory = self.base / "inventory.json.gz"
         original_lstat = Path.lstat
@@ -3890,7 +3907,7 @@ class WorkerOnlyPreparation(unittest.TestCase):
             ),
             self.assertRaisesRegex(ValueError, "Filesystem redirects"),
         ):
-            site_worker.worker_base(self.base, self.worker)
+            site_worker.worker_base(self.base, self.worker, kind="interface")
         for field, value in (("name", "other"), ("account_id", "e" * 32), ("zone_id", "f" * 32)):
             self.bind_base(
                 schema="maimai-interface-release-2",
@@ -3902,14 +3919,14 @@ class WorkerOnlyPreparation(unittest.TestCase):
                 self.subTest(field=field),
                 self.assertRaisesRegex(ValueError, "another Worker, account or zone"),
             ):
-                site_worker.worker_base(self.base, self.worker)
+                site_worker.worker_base(self.base, self.worker, kind="interface")
         self.bind_base()
         state = tool.read(self.base / "driver.json")
         state["spec"]["release_mode"] = "worker-only"
         self.replace(self.base / "driver.json", state)
         rebind_base(self.base)
         with self.assertRaisesRegex(ValueError, "modes disagree"):
-            site_worker.worker_base(self.base, self.worker)
+            site_worker.worker_base(self.base, self.worker, kind="interface")
 
     def test_cli_worker_file_summary_and_manifest_requirement(self):
         from scripts import prepare_data_release as data
@@ -4176,7 +4193,7 @@ class WorkerOnlyPreparation(unittest.TestCase):
 
         self.enterContext(fixture_files(bypass_paths=True))
         run = self.pipeline()
-        context = tool.preparation_hosting(self.arguments(), self.base)
+        context = tool.preparation_hosting(self.arguments(), self.base, kind="interface")
         # Capacity is separately tested with a real >20,002-file base. Isolate the
         # unchanged final assembly guards here, keeping these failure fixtures small.
         context[1]["files"] = 20_003

@@ -268,6 +268,11 @@ class CaseGenerationTests(unittest.TestCase):
     def test_generated_cases_pass_fetcher_validation_unchanged(self):
         document = cases_for(release())
         self.assertTrue(any(row["method"] == "POST" for row in document["cases"]))
+        for row in document["cases"]:
+            self.assertNotIn("#", row["path"])
+            if row["method"] == "POST":
+                self.assertNotIn("?", row["path"])
+                self.assertNotRegex(row["path"], r"(?i)%23|%3f")
         fetcher = Path(__file__).resolve().parents[1] / "scripts/fetch_hosting_cases.mjs"
         script = (
             "import {readFileSync} from 'node:fs';"

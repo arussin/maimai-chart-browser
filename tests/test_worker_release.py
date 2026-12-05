@@ -949,7 +949,9 @@ class WorkerFlows(unittest.TestCase):
                     packed.extractall(restored)  # noqa: S202 -- our own temporary archive
                 base = restored / self.release.name
                 self.assertEqual(tool.baseline(base)[1], tool.baseline(self.release)[1])
-                site_worker.worker_base(base, {**self.worker, "base_version": self.VERSION})
+                site_worker.worker_base(
+                    base, {**self.worker, "base_version": self.VERSION}, kind=kind
+                )
                 original_base, original_worker, original_acceptance = (
                     self.base,
                     self.worker,
@@ -1264,7 +1266,7 @@ class WorkerFlows(unittest.TestCase):
     def test_retained_production_environment_bindings(self):
         self.prepared_flow()
         worker = {**self.worker, "base_version": self.VERSION}
-        site_worker.worker_base(self.release, worker)
+        site_worker.worker_base(self.release, worker, kind="interface")
         original = tool.read(self.release / "worker-deployment.json")
         for location in (None, "preparation_observed", "worker_observed"):
             for environment in (None, "staging-rehearsal"):
@@ -1277,8 +1279,39 @@ class WorkerFlows(unittest.TestCase):
                         target["environment"] = environment
                     self.replace(self.release / "worker-deployment.json", changed)
                     with self.assertRaisesRegex(ValueError, "require production environment"):
-                        site_worker.worker_base(self.release, worker)
+                        site_worker.worker_base(self.release, worker, kind="interface")
         self.replace(self.release / "worker-deployment.json", original)
+
+    def test_worker_only_base_requires_production_kind_before_inventory(self):
+        self.prepared_flow()
+        worker = {**self.worker, "base_version": self.VERSION}
+        for arguments in ({}, {"kind": None}, {"kind": "unknown"}):
+            with (
+                self.subTest(arguments=arguments),
+                patch.object(site_worker, "bound_inventory") as inventory,
+                self.assertRaisesRegex(ValueError, "requires kind"),
+            ):
+                site_worker.worker_base(self.release, worker, **arguments)
+            inventory.assert_not_called()
+        for kind in ("interface", "catalog"):
+            with self.subTest(kind=kind):
+                site_worker.worker_base(self.release, worker, kind=kind)
+
+    def test_driver_forwards_base_environment_and_kind(self):
+        worker = {**self.worker, "compatibility_date": "2026-11-27", "serves_production": True}
+        for environment, kind in (("production", "catalog"), ("staging-rehearsal", None)):
+            with (
+                self.subTest(environment=environment),
+                patch.object(site_worker, "worker_base") as base,
+            ):
+                driver.validate_worker(
+                    dict(worker),
+                    self.base,
+                    mode="worker-only",
+                    environment=environment,
+                    kind=kind,
+                )
+                base.assert_called_once_with(self.base, worker, environment=environment, kind=kind)
 
     def test_capacity_refuses_nonproduction_deployment_environment(self):
         self.prepared_flow()

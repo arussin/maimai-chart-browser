@@ -12,6 +12,20 @@ const page = tag => Buffer.from(`<html><body>曲${tag}</body></html>`);
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const compare = (actual, expected = page(''), html = true) => compareDeliveryBytes(actual, expected, sha(expected), html);
 
+test('inspection preserves the caller buffer when no approved block was removed', () => {
+  for (const bytes of [Buffer.alloc(0), page(''), page(build),
+    page(pages.replace(' defer ', ' defer onload="changed" ')), Buffer.from([0xff, 0x00])]) {
+    const result = withoutInspectionAnalytics(bytes);
+    assert.equal(result.pagesBlocks, 0);
+    assert.strictEqual(result.bytes, bytes);
+  }
+  const bytes = page(pages);
+  const result = withoutInspectionAnalytics(bytes);
+  assert.equal(result.pagesBlocks, 1);
+  assert.notStrictEqual(result.bytes, bytes);
+  assert.deepEqual(result.bytes, page(''));
+});
+
 test('legacy deployment form keeps both origins; explicit origins select only what was supplied', () => {
   const deployment = '01234567-89ab-cdef-0123-456789abcdef';
   assert.deepEqual(deliveryArguments([root, deployment]), {root, deployment, origins: [

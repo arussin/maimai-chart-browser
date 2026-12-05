@@ -25,6 +25,20 @@ class ReleaseFiles(unittest.TestCase):
                 SimpleNamespace(st_mode=stat.S_IFLNK),
                 SimpleNamespace(st_mode=stat.S_IFDIR, st_reparse_tag=0x20000000),
             ):
+                release_files._PLAIN_DIRECTORIES.discard(str(parent))
+                with (
+                    self.subTest(info=info, cached=False),
+                    patch.object(
+                        Path,
+                        "lstat",
+                        autospec=True,
+                        side_effect=lambda candidate, info=info: (
+                            info if candidate == parent else lstat(candidate)
+                        ),
+                    ),
+                    self.assertRaisesRegex(ValueError, "Filesystem redirects"),
+                ):
+                    release_files.raw_file(path)
                 self.assertEqual(release_files.raw_file(path), b"{}")
                 self.assertIn(str(parent), release_files._PLAIN_DIRECTORIES)
                 with (

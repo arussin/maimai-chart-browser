@@ -247,7 +247,7 @@ def validate_worker(
     if base_release is None:
         return
     if mode == "worker-only":
-        site_worker.worker_base(Path(base_release), worker, kind=kind)
+        site_worker.worker_base(Path(base_release), worker, environment=environment, kind=kind)
         return
     previous = Path(base_release) / "worker-deployment.json"
     if previous.is_file():

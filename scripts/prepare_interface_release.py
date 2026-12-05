@@ -338,7 +338,7 @@ def hosting_check(path, base_deployment):
     return check
 
 
-def preparation_hosting(args, base, *, kind="interface"):
+def preparation_hosting(args, base, *, kind):
     """Keep legacy preparation unchanged; Worker-only gates apply even without a driver."""
     from scripts import site_worker
 
@@ -834,7 +834,7 @@ def prepare(args):
     )
     require(release.parent.is_dir(), "Release parent folder is missing")
     bind_source(args.expected_commit)
-    hosting, worker_context = preparation_hosting(args, base)
+    hosting, worker_context = preparation_hosting(args, base, kind="interface")
     if worker_context is not None:
         require(
             worker_context["files"] - WORKER_CONFIGURATION_FILES > DEFAULT_FILES,

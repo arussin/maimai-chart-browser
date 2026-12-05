@@ -331,12 +331,16 @@ def worker_base(
         == prepared_sha,
         "The base Worker deployment, account, version or preparation bindings disagree",
     )
-    rows = bound_inventory(base, preparation, state, deployment)
     require(
-        environment != "production" or mode != "both-hosts" or kind in (None, "interface"),
+        environment != "production" or kind in ("interface", "catalog"),
+        "Production Worker base requires kind interface or catalog",
+    )
+    require(
+        environment != "production" or mode != "both-hosts" or kind == "interface",
         "The first production Worker-only release must be an interface release; "
         "prepare and deploy an interface transition before a catalog release",
     )
+    rows = bound_inventory(base, preparation, state, deployment)
     return preparation, rows
 
 

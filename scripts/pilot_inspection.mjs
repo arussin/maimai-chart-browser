@@ -70,7 +70,7 @@ export function withoutInspectionAnalytics(bytes) {
     pagesBlocks += 1;
     return '';
   });
-  return {bytes: Buffer.from(text, 'latin1'), pagesBlocks};
+  return {bytes: pagesBlocks ? Buffer.from(text, 'latin1') : bytes, pagesBlocks};
 }
 
 export function compareDeliveryBytes(received, retained, inventoryHash, html) {

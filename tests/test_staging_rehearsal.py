@@ -520,7 +520,7 @@ class StagingFlows(unittest.TestCase):
             observed_manifest=self.base / "public/manifest.json",
         )
         with self.assertRaisesRegex(ValueError, "environment differs"):
-            tool.preparation_hosting(args, self.base)
+            tool.preparation_hosting(args, self.base, kind="interface")
 
     def test_validate_base_requires_fixed_worker_first(self):
         self.prepare()
@@ -886,7 +886,7 @@ class StagingFlows(unittest.TestCase):
         with self.assertRaisesRegex(
             ValueError, "^A Worker-only base must explicitly record its production environment$"
         ):
-            site_worker.worker_base(self.release, worker)
+            site_worker.worker_base(self.release, worker, kind="interface")
 
     def test_production_base_refused_by_validate_base(self):
         self.prepare()
@@ -928,6 +928,7 @@ class StagingFlows(unittest.TestCase):
         tool.preparation_hosting(
             SimpleNamespace(**{**spec, "worker": driver.preparation_worker(spec)}),
             Path(spec["base_release"]),
+            kind=spec["kind"],
         )
         spec["base_release"] = str(self.release)
         path = self.root / "production-spec.json"
