@@ -113,11 +113,11 @@ Each invocation creates a fresh `STORE/runs/RUN_ID/` containing:
   validation outcomes and provider failures for online registry updates.
 - `package/`: the complete versioned research package with its link index.
 - `browser/`: a preview retaining earlier catalog versions and deep links.
-- `public/`: only allowlisted public assets, ready for static hosting.
+- `public/`: allowlisted candidate assets, used as input to owner release assembly.
 - `ready.json`: source/implementation identity and every public file's checksum.
 
 The readiness receipt is written last. Downloads, validation or partial writes
-that fail cannot produce a publishable candidate or advance `latest.json`.
+that fail cannot produce a ready candidate. Preparation never advances `latest.json`.
 Inputs are never overwritten. A writer lock prevents overlapping updates. After
 a process crash, inspect its PID and run state before removing a stale lock;
 there is no automatic lock expiry or forced takeover.

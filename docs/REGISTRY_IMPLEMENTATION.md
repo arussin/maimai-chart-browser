@@ -203,9 +203,13 @@ implementation or registry change; prepare a fresh run. All 11 historical
 releases remain in the initial migration candidate.
 
 Publication is the separate owner operation in
-[Catalog updates](CATALOG_UPDATES.md#review-and-publish). The existing writer
-lock, clean checked main requirement, live-base check, allowlisted output,
-uncertain-upload marker and verified `latest.json` update remain enforced.
+[Catalog updates](CATALOG_UPDATES.md#review-and-publish). Assemble the candidate
+with `scripts/prepare_data_release.py`, which verifies the source, readiness and
+live base and retains previously published paths. Publish through
+`scripts/release_driver.py`, with recorded command attempts, checked upload
+evidence and owner approval. Neither preparation nor driver publication advances
+the retired publisher's `latest.json`; retain the driver release and use explicit
+previous inputs in a store without that pointer for the next preparation.
 
 ## Validation
 

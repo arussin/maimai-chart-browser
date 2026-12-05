@@ -14,6 +14,7 @@ from maimai_intelligence.web_analytics import beacon_tag, insert_beacon, verify_
 from scripts import prepare_data_release as data
 from scripts import prepare_interface_release as tool
 from scripts import prepare_staging_site as staging
+from tests.release_file_fixture import fixture_files
 from tests.test_staging_site import (
     COMMIT,
     REPO,
@@ -51,10 +52,7 @@ def production_fixture(root):
 
 class OwnerWebAnalytics(unittest.TestCase):
     def setUp(self):
-        from tests.test_release_tools import bounded_fixture_file
-
-        self.enterContext(patch.object(tool, "raw_file", new=bounded_fixture_file))
-        self.enterContext(patch.object(data, "raw_file", new=bounded_fixture_file))
+        self.enterContext(fixture_files())
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.base = production_fixture(self.root)
         self.enterContext(patch.object(tool, "SOURCE", REPO))

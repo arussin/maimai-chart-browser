@@ -313,6 +313,11 @@ def validate_spec(spec):
     tool.require(
         required <= spec.keys() <= required | optional, "Missing or unknown release inputs"
     )
+    if staging and kind == "interface":
+        from maimai_intelligence.sitemap_dates import validate_release_date
+
+        tool.require(spec["release_date"] is not None, "Interface rehearsal requires release_date")
+        validate_release_date(spec["release_date"])
     spec = dict(spec)
     from maimai_intelligence.web_analytics import validate_token
 
