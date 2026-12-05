@@ -185,6 +185,112 @@ test('the client name is one the traffic policy leaves out of visit counts', () 
   assert.ok(!AUTOMATION_PATTERNS.some((pattern) => like(pattern).test('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/140.0 Safari/537.36')));
 });
 
+test('POST service spellings and ambiguous paths are refused at every decoding layer', () => {
+  for (const path of [
+    '/%61pi/x', '/a/../api/x', '//api', '/API/', '/%2e%2e/api',
+    '/cdn-cgi%2fx', '/%5f%5fusage', '/%2561pi/x', '/%255f%255fusage',
+    '/%252fapi', '/a\\..\\api', '/%5capi', '/a/%252e%252e/api',
+    '/a//API/x/../../../api', '/api?x=1', '/CDN-CGI', '/%41PI/x',
+    '/static%2ffile', '/static%255cfile', '/static/../file', '/static/./file',
+    '/static/%2e/file', '/static/%00file', '/static/%250afile', '/static/%7ffile',
+    '/static/%C2%85file', '/static/%', '/static/%GG', '/static/%C0%AF',
+    '/api;x', '/api;x/support/checkout', '/api;x/y', '/cdn-cgi;x/rum', '/cdn-cgi;x/y',
+    '/api.', '/api./x', '/api./y', '/cdn-cgi.', '/a/..;x/api',
+    '/api%3bx', '/api%2e', '/a/..%3bx/api', '/static;parameter',
+    '/%EF%BD%81pi/x', '/%EF%BD%81pi', '/%EF%BC%8E%EF%BC%8E/api',
+    '/%EF%BC%8Fapi', '/%EF%BC%BF%EF%BC%BFusage', '/%EF%BD%81sset',
+    '/%20api', '/api%20', '/%C2%A0api', '/a/%20file', '/a/file%20',
+    '/a/.file', '/a/file.', '/a/%2efile', '/a/file%2e',
+    '/#/api', '/%23/api', '/api#x', '/api%23x', '/api%3fx',
+    '/?/api', '/static?/api', '/static?x=1', '/static%3fx=1',
+    '/static/%2523/api', '/static%253Fx=1', '/static%253bparameter',
+    '/static/%C0%80', '/static/%E0%80%AF', '/static/%ED%A0%80', '/%25',
+  ]) {
+    // Also exercise encoded punctuation and a further proxy decoding layer.
+    const encoded = path.replace(/[;.]/g, (character) => character === ';' ? '%3B' : '%2E');
+    for (const spelling of new Set([path, encoded, encoded.replaceAll('%', '%25')])) {
+      assert.throws(() => validateCases([one('post', spelling, { method: 'POST' })]),
+        /service address|POST path|plain request path/, spelling);
+    }
+  }
+  for (const path of ['/media/a.webp', '/en/songs/%E6%9B%B2/', '/%256dedia/a.webp', '/a//b']) {
+    validateCases([one('post', path, { method: 'POST' })]);
+  }
+});
+
+test('POST allows only the exact top-level .well-known folder at every decoding layer', () => {
+  for (const path of [
+    '/.well-known/security.txt', '/.well-known/a/x', '/.well-known//x',
+    '/.well-known/api', '/.well-known/cdn-cgi/rum', '/.well-known/__usage',
+    '/%2Ewell-known/x', '/%252ewell-known/x', '/%2Ewell%2Dknown/x',
+    '/.well-known/%E6%9B%B2',
+  ]) {
+    assert.doesNotThrow(() => validateCases([one('post', path, { method: 'POST' })]), path);
+  }
+  for (const path of [
+    '/.', '/..', '/.well-known', '/.well-known/', '/.well-known//',
+    '/a/.well-known/x', '/.well-known/.well-known/x',
+    '/.Well-known/x', '/.WELL-KNOWN/x', '/.well-known./x', '/.well-known /x',
+    '/..well-known/x', '/.other/x', '/well-known./x', '/ well-known/x',
+    '/.well-known/.', '/.well-known/..', '/.well-known/../api',
+    '/.well-known/.file', '/.well-known/file.', '/.well-known/ file', '/.well-known/file ',
+    '/.well-known%2e/x', '/.well-known/%2efile',
+    '/%EF%BC%8Ewell-known/x', '/.well-known/%EF%BC%8E/x',
+    '/.well-known/%EF%BC%8E%EF%BC%8E/api', '/.well-known/%EF%BD%81',
+    '/.well-known/%C2%A0x', '/.well-known/x%C2%A0',
+  ]) {
+    const encoded = path.replace(/[. ]/g, (character) => character === '.' ? '%2E' : '%20');
+    for (const spelling of new Set([path, encoded, encoded.replaceAll('%', '%25')])) {
+      assert.throws(() => validateCases([one('post', spelling, { method: 'POST' })]),
+        /POST path|plain request path/, spelling);
+    }
+  }
+  // A leading dot must already form the exact exception at this decoding layer.
+  assert.throws(() => validateCases([one('post', '/.well%2Dknown/x', { method: 'POST' })]), /POST path/);
+});
+
+test('every method refuses raw fragments while read queries remain allowed', () => {
+  for (const method of ['GET', 'HEAD', 'POST']) {
+    for (const path of ['/#/api', '/static#fragment', '/static#']) {
+      assert.throws(() => validateCases([one('fragment', path, { method })]), /plain request path/);
+    }
+  }
+  for (const method of ['GET', 'HEAD']) {
+    validateCases([one('query', '/static?x=1', { method })]);
+  }
+});
+
+test('unapproved Pages blocks remain body differences, including attribute bypasses', () => {
+  for (const tag of [
+    TAG.replace(' defer ', ' defer onload="alert(1)" '),
+    TAG.replace(' defer ', ' defer extra '),
+    TAG.replace(' defer ', ' defer="" '),
+    TAG.replace(' defer ', ' '),
+    TAG.replace(' defer ', ' defer SRC="https://evil.example/a.js" '),
+    TAG.replace(' defer ', ' defer SRC="https://static.cloudflareinsights.com/beacon.min.js" '),
+    TAG.replace(' defer ', ' defer\u00a0'),
+    TAG.replace(' defer ', ' defer\x00'),
+    TAG.replace("src='https://static.cloudflareinsights.com/beacon.min.js'",
+      `src="https://evil.example/a.js" data-x="src='https://static.cloudflareinsights.com/beacon.min.js'"`),
+    TAG.replace('beacon.min.js', 'beacon.min.js?changed'),
+    TAG.replace('"token": ', '"extra": true, "token": '),
+    TAG.replace('"token": ', '"token": "0123456789abcdef0123456789abcdef", "token": '),
+    TAG.replace('0123456789abcdef0123456789abcdef', 'invalid'),
+    TAG.replace('<script ', '<script-x '),
+    TAG.replace('</script>', 'alert(1)</script>'),
+  ]) {
+    const bytes = Buffer.from(PAGE + tag);
+    const plain = withoutPagesAnalytics(bytes);
+    assert.deepEqual(plain, { blocks: 0, bytes }, tag);
+    assert.notEqual(sha(plain.bytes), sha(Buffer.from(PAGE)), tag);
+  }
+  const reordered = TAG.replace(/<script.*?<\/script>/,
+    `<script data-cf-beacon='{"to\\u006ben":"0123456789abcdef0123456789abcdef"}' src="https://static.cloudflareinsights.com/beacon.min.js" defer ></script>`);
+  const original = Buffer.concat([Buffer.from([0xff]), Buffer.from(PAGE)]);
+  assert.deepEqual(withoutPagesAnalytics(Buffer.concat([original, Buffer.from(reordered)])),
+    { blocks: 1, bytes: original });
+});
+
 test('the base must be a bare https origin, or this computer', () => {
   assert.equal(parseBase('https://example.com').origin, 'https://example.com');
   assert.equal(parseBase('http://127.0.0.1:8000/').port, '8000');

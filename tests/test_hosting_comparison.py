@@ -5,6 +5,8 @@ import gzip
 import hashlib
 import io
 import json
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -262,6 +264,41 @@ class HeaderRuleTests(unittest.TestCase):
 
 
 class CaseGenerationTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "Node is required for the fetcher contract")
+    def test_generated_cases_pass_fetcher_validation_unchanged(self):
+        files = release()
+        files[".well-known/security.txt"] = b"Contact: mailto:security@example.invalid\n"
+        document = cases_for(files)
+        self.assertTrue(any(row["method"] == "POST" for row in document["cases"]))
+        self.assertTrue(
+            any(
+                row["method"] == "POST" and row["path"] == "/.well-known/security.txt"
+                for row in document["cases"]
+            )
+        )
+        for row in document["cases"]:
+            self.assertNotIn("#", row["path"])
+            if row["method"] == "POST":
+                self.assertNotIn("?", row["path"])
+                self.assertNotRegex(row["path"], r"(?i)%23|%3f")
+        fetcher = Path(__file__).resolve().parents[1] / "scripts/fetch_hosting_cases.mjs"
+        script = (
+            "import {readFileSync} from 'node:fs';"
+            "import {validateCases} from " + json.dumps(fetcher.as_uri()) + ";"
+            "const cases=JSON.parse(readFileSync(0,'utf8'));"
+            "const original=JSON.stringify(cases); validateCases(cases);"
+            "if(original!==JSON.stringify(cases)) throw Error('Cases changed');"
+        )
+        result = subprocess.run(  # noqa: S603 -- local pure validation, no requests
+            [shutil.which("node"), "--input-type=module", "-e", script],
+            input=json.dumps(document["cases"]),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def setUp(self):
         self.files = release()
         self.document = cases_for(self.files)

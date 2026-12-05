@@ -17,6 +17,9 @@ def require(value, message):
 
 
 def checked(path):
+    """Keep checked directories and their ancestors unchanged throughout this process;
+    replacing a cached directory with a redirect is not detected on later checks.
+    """
     path = Path(os.path.abspath(path))
     require(not str(path).startswith("\\\\"), "Use an ordinary local path")
     for part in (path, *path.parents):
@@ -40,10 +43,13 @@ def checked(path):
 def raw_file(path, limit=MAX_FILE):
     path = checked(path)
     require(path.is_file(), "Expected a regular file: " + str(path))
+    blocks, size = [], 0
     with path.open("rb") as stream:
-        raw = stream.read(limit + 1)
-    require(len(raw) <= limit, "Input exceeds its read limit: " + str(path))
-    return raw
+        while size <= limit and (block := stream.read(min(64 * 1024, limit + 1 - size))):
+            blocks.append(block)
+            size += len(block)
+    require(size <= limit, "Input exceeds its read limit: " + str(path))
+    return b"".join(blocks)
 
 
 def read(path, limit=MAX_FILE):
