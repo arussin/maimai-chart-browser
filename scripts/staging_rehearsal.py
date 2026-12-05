@@ -91,11 +91,18 @@ def validate_base(spec, *, captured=None):
         site.worker_base(base, worker, environment="staging-rehearsal")
         binding(base, receipt)
         state = tool.read(base / "driver.json")
-        for name, stage in (
-            ("worker-version.json", "worker-version"),
-            ("worker-deployment.json", "worker-deploy"),
+        version = tool.read(base / "worker-version.json")
+        deployment = tool.read(base / "worker-deployment.json")
+        tool.require(isinstance(version, dict), "Worker version record must be an object")
+        # worker_base already checks that the deployment record is an object.
+        tool.require(
+            site.sha256(base / "worker-version.json") == deployment.get("worker_version_sha256"),
+            "Worker version record digest differs from deployment",
+        )
+        for record, stage in (
+            (version, "worker-version"),
+            (deployment, "worker-deploy"),
         ):
-            record = tool.read(base / name)
             check_evidence(base, state, record["checks"], stage, record["version_id"])
     else:
         tool.require(
@@ -145,7 +152,11 @@ def validate_base(spec, *, captured=None):
         tool.require(
             site.moment(evidence["observed_at"]) <= tool.now(), "Baseline checks are in the future"
         )
-        deployed_at = tool.read(spec["hosting_check"]).get("worker", {}).get("deployed_at")
+        hosting = tool.read(spec["hosting_check"])
+        tool.require(isinstance(hosting, dict), "Baseline hosting file must be an object")
+        worker_hosting = hosting.get("worker", {})
+        tool.require(isinstance(worker_hosting, dict), "Baseline hosting worker must be an object")
+        deployed_at = worker_hosting.get("deployed_at")
         tool.require(
             deployed_at is None or site.moment(evidence["observed_at"]) >= site.moment(deployed_at),
             "Baseline checks predate the deployed version",

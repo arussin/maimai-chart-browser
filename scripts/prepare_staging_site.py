@@ -40,7 +40,9 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
+import re
 import shutil
+import tempfile
 from pathlib import Path
 
 from scripts import prepare_interface_release as tool
@@ -297,15 +299,22 @@ def catalog_plan(args, base, release, browser, browser_receipt):
     read_export_artwork_assets(source, manifest=export_index)
     release.mkdir()
     planner = release / "planner-input"
+    # Planning needs every retained catalog reference. Compact only the input
+    # saved for the next release, after planning from an unmodified full run copy.
+    tool.files(run / "browser")
+    with tempfile.TemporaryDirectory(dir=release, prefix="catalog-planning-") as temporary:
+        full = Path(temporary) / "browser"
+        shutil.copytree(run / "browser", full)
+        overlay_staging_browser(full, browser, browser_receipt)
+        plan = public_release.plan_public_release(
+            full,
+            previous_public=base / "public",
+            prepared_catalogs={version: document},
+            export_artwork_source=source,
+            release_date=ready.get("release", {}).get("release_date"),
+        )
     data.retain_planner_input(run / "browser", planner, document)
     overlay_staging_browser(planner, browser, browser_receipt)
-    plan = public_release.plan_public_release(
-        planner,
-        previous_public=base / "public",
-        prepared_catalogs={version: document},
-        export_artwork_source=source,
-        release_date=ready.get("release", {}).get("release_date"),
-    )
     require(
         public_release._plain(plan.manifest) == candidate_manifest,
         "Staging replan changed catalog references",
@@ -332,9 +341,16 @@ def catalog_plan(args, base, release, browser, browser_receipt):
     )
     candidate_entry = candidate_graph["entries"]["hosted"].encode()
     for name, row in candidate_rows.items():
-        if name in replaceable or name in export_media or fingerprint(planned[name]) == row:
+        if name in replaceable or fingerprint(planned[name]) == row:
             continue
         original = raw_file(run / "public" / name)
+        if name.startswith("sitemap") and name.endswith(".xml"):
+            dates = rb"<lastmod>[0-9]{4}-[0-9]{2}-[0-9]{2}</lastmod>"
+            require(
+                re.sub(dates, b"", planned[name]) == re.sub(dates, b"", original),
+                "Replanning changed sitemap content beyond dates: " + name,
+            )
+            continue
         if name == "_headers":
             require(
                 planned[name] == original or noindex_everywhere(planned[name]) == original,
@@ -354,7 +370,9 @@ def prepare(args, *, rehearsal=False):
     from maimai_intelligence.release_composition import inventory_from_records
     from maimai_intelligence.sitemap_dates import validate_release_date
 
-    validate_release_date(args.release_date)
+    catalog = rehearsal and args.kind == "catalog"
+    release_date = None if catalog else args.release_date
+    validate_release_date(release_date)
     require(
         site_worker.valid_compatibility_date(args.compatibility_date),
         "Invalid Worker compatibility date",
@@ -376,7 +394,6 @@ def prepare(args, *, rehearsal=False):
         shutil.disk_usage(release.parent).free >= FREE_RESERVE + 2 * total_prior,
         "Not enough free disk space",
     )
-    catalog = rehearsal and args.kind == "catalog"
     if catalog:
         require(
             not any(
@@ -417,6 +434,7 @@ def prepare(args, *, rehearsal=False):
     require(not release.exists(), "Release folder appeared during preflight")
     if catalog:
         plan, ready = catalog_plan(args, base, release, browser, browser_receipt)
+        release_date = ready.get("release", {}).get("release_date")
     else:
         release.mkdir()
         planner = release / "planner-input"
@@ -510,11 +528,13 @@ def prepare(args, *, rehearsal=False):
         else prior,
         base / "public",
         allow_headers_change=args.allow_headers_change or headers_change == "noindex line only",
-        release_date=args.release_date,
-        allow_redirects_change=args.allow_redirects_change,
+        release_date=release_date,
+        allow_redirects_change=catalog or args.allow_redirects_change,
     )
     # The record says whether the option was given, not what this tool let through.
     metadata["allow_headers_change"] = args.allow_headers_change
+    if catalog:
+        metadata["allow_redirects_change"] = args.allow_redirects_change
     delta = {name: body for name, body in pending.items() if fingerprint(body) != prior.get(name)}
     rows = {**prior, **{name: fingerprint(body) for name, body in delta.items()}}
     inventory_from_records(rows)  # Strict path, case-alias, hash and directory validation.

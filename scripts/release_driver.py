@@ -286,7 +286,9 @@ def validate_spec(spec):
         common |= {"release_mode", "environment", "worker", "transition_acceptance"}
     if staging:
         common -= {"transition_acceptance"}
-        common |= {"staging_browser", "base_commit", "release_date"}
+        common |= {"staging_browser", "base_commit"}
+        if kind == "interface":
+            common.add("release_date")
     tool.require(kind in ("interface", "catalog"), "Expected interface or catalog release")
     required = common | (
         {"base_commit"} if kind == "interface" else {"run", "export_artwork_source"}

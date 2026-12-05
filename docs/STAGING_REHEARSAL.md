@@ -239,7 +239,10 @@ genuine capacity evidence. Never fabricate one to obtain a rehearsal candidate.
 
 Create `CATALOG_SPEC.json` from the reviewed interface spec: `kind: catalog`, add
 `run`, `export_artwork_source`, choose a new output and current deployed staging
-base/UUID/manifest/hosting. Keep base_commit, release_date and staging_browser;
+base/UUID/manifest/hosting. Keep `base_commit` and `staging_browser`; omit
+`release_date`, as in the production catalog specification. The ready run's
+`release.release_date` supplies the date for planning and metadata validation,
+even when rehearsing a candidate prepared on an earlier day;
 omit manual baseline checks for a recorded base. Obtain checks and approvals
 between commands exactly as above.
 `base_commit` must be a full 40-character lowercase commit SHA; it is retained
@@ -251,6 +254,21 @@ root containing both that run and the release.
 Omit all three `allow_*_change` inputs on catalog specifications. Interface
 specifications must omit `export_artwork_source`. Catalog sitemap dates come
 from the ready run's `release.release_date`, not interface date finalisation.
+Planning uses a temporary copy of the run's full browser input, including retained
+catalog versions, with the staging browser overlaid. The run is not modified and
+the temporary copy is removed. The release retains a compact planner input with
+only the default catalog, as production catalog preparation does; it can be used
+as the next rehearsal's base even when its public manifest retains several catalogs.
+
+Candidate paths and bytes are checked before assembly. The staging browser graph,
+its resources and shell, and pages that start that browser may differ. Headers may
+differ only by the staging noindex line. Sitemaps may differ only in ISO date
+`<lastmod>` elements; URLs and all other XML bytes must match. Export artwork may
+be added from the explicit source, but media already present in the candidate must
+match its bytes. Catalog-generated redirect lines are accepted without an opt-in;
+the receipt still records `allow_redirects_change: false`. The production catalog
+redirect rules still apply: a generated alternative-address block may be carried
+forward, but cannot be introduced by the planner or changed by a catalog release.
 
 ```powershell
 python -B -m scripts.release_driver prepare --spec CATALOG_SPEC.json
