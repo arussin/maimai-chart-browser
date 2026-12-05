@@ -13,8 +13,9 @@ production. Repeat `--origin` to compare more than one host. Explicit origins
 must be bare HTTPS production, staging, or a single ASCII DNS label under
 `maimai-party.pages.dev`, without credentials, ports, paths, queries or fragments.
 The preview label is 1–63 lowercase letters, digits or hyphens, starting and
-ending with a letter or digit. The legacy UUID requires lowercase hexadecimal
-groups of exactly 8-4-4-4-12 characters.
+ending with a letter or digit; `xn--` punycode labels are refused, including
+Unicode hostnames the URL parser converts to that form. The legacy UUID requires
+lowercase hexadecimal groups of exactly 8-4-4-4-12 characters.
 There are no cookie, header, token or login options. Delivery requests omit
 credentials and referrers and refuse redirects, including an Access login
 redirect. Staging is protected by Access: adding its hostname does not confer
@@ -33,7 +34,8 @@ from the response only. It requires exact `<!-- Cloudflare Pages Analytics -->`
 markers around one lowercase `<script` followed by ASCII HTML whitespace, an
 empty body and the exact `</script>` closing tag. Attribute syntax must be ASCII,
 whitespace-separated and completely parsed, with matched single or double
-quotes on values and no duplicate names (case-insensitive). Attribute order may
+quotes on values and no duplicate names. Attribute names are matched without
+regard to ASCII case, including when rejecting duplicates. Attribute order may
 vary, but the set must match `web_analytics.approved_attributes`: exactly bare
 `defer`, `src` equal to `https://static.cloudflareinsights.com/beacon.min.js`, and
 `data-cf-beacon` containing a JSON object with only one `token` string of exactly
@@ -41,6 +43,11 @@ vary, but the set must match `web_analytics.approved_attributes`: exactly bare
 event handlers, nonempty bodies, malformed quotes and `<script-x` fail recognition.
 JSON spacing and valid JSON string escapes are accepted; HTML entity spellings
 are not decoded by this helper. Unrecognized blocks remain in the response bytes.
+
+The position of an approved Pages block is not checked: it can be removed at any
+byte offset, not just immediately before `</body>`. This project has not established
+where Pages inserts it on every page. Use the full hosting comparison for that
+assessment; this helper's byte match does not establish safe HTML placement.
 
 The retained file is never normalized and must match `public-inventory.json`.
 A build-time tag is counted only in the exact `web_analytics.beacon_tag` form:

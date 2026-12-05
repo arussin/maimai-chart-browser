@@ -25,16 +25,32 @@ are accepted. Staging rehearsal evidence alone is not this acceptance.
    Pages rollback instructions and direct Pages command examples as history.
    Keep the last both-hosts restore recipe and transition evidence retrievable.
 2. Before removing any publishing code, extract and test a read-only historical
-   archive verifier from `scripts/release_driver.py`, `scripts/site_worker.py`
-   and `scripts/write_capacity_review.py`. It must verify the retained final
-   both-hosts release, older Pages-only receipts, capacity evidence and restore
-   records without offering upload/deploy commands. Preserve the readers behind
-   `pages_upload`, `preview_record`, `pages_deployment` and `deployment_record`
-   and their receipt schemas in that verifier before retiring live dispatch.
-3. Change the driver, recorder, retention writer and their tests in one step:
+   archive verifier from `scripts/release_driver.py`, `scripts/site_worker.py`,
+   `src/maimai_intelligence/publication_capacity.py` (`read_capacity_review`) and
+   `src/maimai_intelligence/capacity_policy.py` (`PAGES_PAID` and its validation).
+   `scripts/write_capacity_review.py` writes new review folders; it is not a
+   historical review reader and parses command-line arguments at import time.
+   The verifier must check the retained final both-hosts release, supported older
+   Pages-only receipts, capacity evidence, retention and restore records without
+   offering upload/deploy commands. Preserve the validation behind `pages_upload`,
+   `preview_record`, `pages_deployment` and `deployment_record` and their receipt
+   schemas, including existing refusals for unsupported receipts.
+   It must be self-contained for both-hosts context, schema-2 hosting/observation
+   reading, base/deployment bindings and transition acceptance: do not delegate
+   these historical reads to live `site_worker.py` branches removed in step 3.
+   Preserve the schema-2 observation validation used by `release_driver.load`,
+   even though its stored observation has no schema field. Historical
+   `retention.json` verification comes from `release_driver.status`, not the
+   archive writer. Keep Pages capacity decoding independent of the new-write
+   profile selection retired in step 4. Test both the final both-hosts archive
+   and the first Worker-only transition release against its both-hosts base,
+   with no executable publishing path; rerun those fixtures after each removal.
+3. Change the live driver, recorder, retention writer, preparation and hosting
+   code and all their dependent tests as **one code step**. Do not split removal
+   of the driver constants from preparation/capacity fixtures that still use them.
+   The driver/recorder/retention files are
    `scripts/release_driver.py`, `scripts/run_release_command.py`,
-   `scripts/retain_release_state.py`, `tests/test_release_tools.py`,
-   `tests/test_worker_release.py` and `tests/test_staging_rehearsal.py`.
+   `scripts/retain_release_state.py` and `scripts/worker_release.py`.
    Retire new `both-hosts` writes and the Pages-only
    legacy mode; remove `preview` and `production` command/gate stages from new
    releases (`MODE_STAGES`, `PAGES_STAGES`, `upload_argv`, `pages_upload`,
@@ -44,30 +60,53 @@ are accepted. Staging rehearsal evidence alone is not this acceptance.
    both-hosts retention branch, using the already-tested archive verifier for
    historical reads. Do not remove Worker upload previews, approvals,
    fresh observations, version binding, rollback/recovery or retention checks.
-   In `run_release_command.py`, remove executable Pages stage dispatch and
-   Pages output parsing (`PAGES_LINE`, `observe`) when the driver stops issuing
-   those commands. Update `SCHEMA = driver.RECEIPT_SCHEMA`, which defaults to
-   the both-hosts `-2` receipt schema. The recorder executes commands and writes
-   scrubbed attempt/command receipts using exclusive creation and `os.replace`;
-   it has no receipt-verification readers or writer locks. Preserve scrubbing,
-   attempt records and Worker command receipts; writer locking remains in
-   `store_lock.py`. In `retain_release_state.py`, retire the default
+   In `run_release_command.py`, remove only `PAGES_LINE` and the
+   `if stage in driver.PAGES_STAGES` branch of `observe`; keep `observe` for
+   Worker output parsing. There is no separate Pages execution dispatch here:
+   `run` executes the command returned by `driver.runnable`. Update
+   `SCHEMA = driver.RECEIPT_SCHEMA`, whose fallback is the both-hosts `-2`
+   receipt schema (the returned plan supplies the Worker-only schema today).
+   The recorder writes attempt/command receipts using exclusive creation and
+   `os.replace`; receipts omit raw output. `scrub` masks only echoed terminal
+   output, not receipts. Preserve that masking, attempt records and Worker
+   command receipts. The recorder has no receipt-verification readers or writer
+   locks; the separate store writer lock is in
+   `src/maimai_intelligence/store_lock.py`. In `retain_release_state.py`, retire
+   the default
    `release_mode="both-hosts"`, fallback to Pages `deployment.json` and legacy
-   un-schema'd retention receipt for new writes; keep historical decoding in
-   the verifier. Update the listed tests together: archive both-hosts behavior tests,
-   retain refusal tests for unsupported old modes and prove old archives still
-   verify. Do not delete the `_headers`/`_redirects` change guards.
-4. `scripts/prepare_interface_release.py`, `scripts/prepare_data_release.py`,
-   `scripts/site_worker.py`, `scripts/worker_release.py`,
-   `scripts/write_capacity_review.py` and `tests/test_site_worker.py`: retire new
-   Pages hosting-check schemas `maimai-hosting-check-1` and `-2`, Pro-zone,
+   un-schema'd retention receipt for new writes. This script writes archives and
+   receipts; historical `retention.json` reading/verification belongs to the
+   driver code extracted in step 2. Preserve Worker-only chain verification and
+   retention in `worker_release.py`; it already handles Worker-only operations.
+
+   In the same step, change `scripts/prepare_interface_release.py`,
+   `scripts/prepare_data_release.py`, `scripts/site_worker.py` and
+   `scripts/write_capacity_review.py`. Retire new Pages hosting-check schemas
+   `maimai-hosting-check-1` and `-2`, production both-hosts Pro-zone,
    direct-upload, Pages Wrangler and Pages production-deployment requirements.
    Keep schema `-3` Worker-only observations, Workers Paid, production Free-zone
    requirements, fresh manifest/version/inventory bindings and staging isolation.
-   Retire only the `both-hosts` branches of `site_worker.transition_acceptance`
-   and `worker_base` from new writes. Keep the Worker-only acceptance-file digest
-   checks in preparation, `site_worker.py` and `worker_release.py` for **every
-   ongoing Worker-only release**: bind the original acceptance to both
+   The affected preparation symbols are `HOSTING_SCHEMAS`, `hosting_check`,
+   `preparation_hosting`, `worker_only_receipt`, `preparation_arguments`,
+   `parse_preparation_arguments`, `observed_manifest`, `prepare` and `main` in
+   `prepare_interface_release.py`, plus `prepare` and `main` in
+   `prepare_data_release.py` (which reuse the interface helpers). Remove the
+   both-hosts defaults, legacy receipt/gate construction and Pages CLI inputs;
+   retain explicit refusal of obsolete inputs and the saved-manifest binding.
+   In `site_worker.py`, update `PRODUCTION_MODES`, `release_context`,
+   `production_base`, `worker_base`, `production_deployment`, `worker_identity`
+   and `transition_acceptance`; retire `HOSTING_SCHEMA` and the schema-2 branch
+   of `checked_hosting`, and the legacy observation shape in `observation` and
+   `checked_observation`. Preserve the schema-3 paths and both permitted staging
+   zone plans. In `write_capacity_review.py`, retire
+   `pages_review`, the Pages default/dispatch in its top-level CLI
+   (`arguments`, `for_worker`, `review_raw`), and schema-2 and legacy receipt
+   support in `worker_review` (including its nested `completed`); retain
+   production-only Worker capacity evidence and its full binding checks.
+   Keep `worker_release.preparation`, `transition_binding` and
+   `approval_binding` and the Worker-only acceptance-file digest checks in
+   preparation and `site_worker.py` for **every ongoing Worker-only release**:
+   bind the original acceptance to both
    `preparation.transition_acceptance_sha256` and
    `approval.transition_acceptance_sha256`. Do not permit a new transition to
    bypass an established Worker-only base. Correct the two preparation scripts'
@@ -76,7 +115,27 @@ are accepted. Staging rehearsal evidence alone is not this acceptance.
    (`_worker.js`, `_routes.json`) rejection so stray Pages files cannot be served
    by the Worker. Also update `scripts/prepare_player_import_release.py`'s
    `Pages artifact limits exceeded` wording without dropping its size guards.
-5. `src/maimai_intelligence/capacity_policy.py`, `publication_capacity.py`,
+
+   Update all five dependent test modules together: `tests/test_site_worker.py`,
+   `tests/test_release_tools.py`, `tests/test_worker_release.py`,
+   `tests/test_staging_rehearsal.py` and `tests/test_owner_web_analytics.py`.
+   First move `test_release_tools.WorkerOnlyPreparation`'s default base fixture
+   (`setUp`, `bind_base`, `write_acceptance`) to an already Worker-only base
+   carrying the original acceptance digest. `test_worker_release.WorkerFlows`
+   reuses it in `setUpClass`/`setUp`; `test_staging_rehearsal.StagingFlows` reuses
+   those methods. Move their historical both-hosts/first-transition fixtures to
+   the step-2 verifier tests. Migrate `OwnerWebAnalytics.setUp` and `arguments`
+   away from patching `tool.hosting_check` and default both-hosts preparation
+   with `base_deployment="fictional"`; retain its interface/catalog analytics
+   assertions under Worker-only preparation. Rework the capacity-review fixtures
+   in both release test modules before removing `driver.SCHEMA`,
+   `driver.RECEIPT_SCHEMA` or `driver.EARLIER_RECORDS`; keep historical constants
+   in the verifier fixtures, not as dependencies on retired live behavior.
+   Archive both-hosts behavior tests, retain refusal tests for unsupported old
+   modes, and prove old archives still verify. Do not delete the
+   `_headers`/`_redirects` change guards. All five modules and the historical
+   verifier fixtures must pass together before this step is complete.
+4. `src/maimai_intelligence/capacity_policy.py`, `publication_capacity.py`,
    `public_release.py`, `release_composition.py`, `release_assembly.py`,
    `corpus_update.py`: retire selecting `pages-paid-100000` /
    `pages-capacity-review-1` for new publication, preserving archival decoding.
@@ -93,7 +152,7 @@ are accepted. Staging rehearsal evidence alone is not this acceptance.
    Removing it changes served artifact bytes and requires its own reviewed
    release; it is not a documentation-only cleanup. Preserve `_headers` and
    `_redirects` guards and `tests/test_static_public_metadata.py` coverage.
-6. `scripts/check_pilot_delivery.mjs`, `pilot_inspection.mjs`,
+5. `scripts/check_pilot_delivery.mjs`, `pilot_inspection.mjs`,
    `profile_pilot_browser.mjs`, `fetch_hosting_cases.mjs`,
    `scripts/compare_hosting.py` and their tests (`scripts/pilot_inspection.test.mjs`,
    `scripts/fetch_hosting_cases.test.mjs`, `tests/test_pilot_inspection.py`,
@@ -107,7 +166,7 @@ are accepted. Staging rehearsal evidence alone is not this acceptance.
    `compare_hosting.py`; align `docs/HOSTING_COMPARISON.md`,
    `docs/PILOT_INSPECTION.md` and `docs/ANALYTICS.md` with ongoing Worker checks
    and explicitly historical Pages normalization.
-7. `.github/workflows/ci.yml`, `usage-worker/package.json`,
+6. `.github/workflows/ci.yml`, `usage-worker/package.json`,
    `usage-worker/tsconfig.json`, `usage-worker/test/bridge.test.mjs`: the old Pages Functions test is **already absent**
    in this tree (`usage-worker/test/pages.test.mjs`, `pages/functions/__usage.ts`,
    Pages configuration and bindings are absent too). CI runs `npm test`, whose
@@ -115,18 +174,20 @@ are accepted. Staging rehearsal evidence alone is not this acceptance.
    or the bridge tests. If applying this list to an older branch, remove only
    the old Pages Functions implementation/configuration/type include/test after
    the route Worker passes equivalent privacy and Access acceptance.
-8. `scripts/prepare_staging_site.py`, `web/staging-profile.mjs`,
+7. `scripts/prepare_staging_site.py`, `web/staging-profile.mjs`,
    `web/src/usage-staging.ts`, `usage-worker/staging.ts`, usage/build/browser tests
    and staging docs (`docs/STAGING_REHEARSAL.md`, `usage-worker/README.md`):
    Pages staging host aliases are already absent from these implementation files;
-   all use `https://staging.maimai.party`. The old
+   the assembler and usage entry points use `https://staging.maimai.party`.
+   `web/staging-profile.mjs` selects `usage-staging.ts` and applies explicit
+   same-origin credential handling; it has no hostname literal. The old
    `maimai-party-staging.pages.dev` hostname remains only as a negative refusal
    fixture in `usage-worker/test/bridge.test.mjs` and
    `web/tests/staging-bridge.test.mjs`; keep both tests. Continue to
    preserve `staging.maimai.party`, production exclusion, cookie/identity
    stripping and service-binding privacy. Remove old Access applications and
    the Pages staging project only as separately authorized account actions.
-9. `scripts/update_catalog.py`: `publish` and `refresh` are already retired;
+8. `scripts/update_catalog.py`: `publish` and `refresh` are already retired;
    keep their actionable refusal until old callers are gone. Do not restore
    an alternate publisher. Retire unused `PROJECT = "maimai-party"`, the
    Pages URL regex in `public_manifest` and its dead `publish_update` default
@@ -147,13 +208,13 @@ Searched for `pages.dev`, `Pages`, `pages-` and `PAGES` across the source tree,
 including hidden `.github` files and `web` source/tests, excluding Git metadata
 and web build output. In addition to the steps above:
 
-- Step 5: `.github/corpus-726/consume-726.py` has a fixed Pages `PUBLIC` origin,
+- Step 4: `.github/corpus-726/consume-726.py` has a fixed Pages `PUBLIC` origin,
   URL allowlist and `PAGES_ANALYTICS_INSERTION`; its `inputs-726.template.json`
   selects `pages-default`. Preserve the consumer, template and
   `test-consume-726.py` as a historical reproducibility unit. Any future active
   consumer needs separately reviewed Worker inputs and integrity checks;
   replacing the hostname alone would invalidate that evidence contract.
-- Step 6: `src/maimai_intelligence/hosting_addresses.py`,
+- Step 5: `src/maimai_intelligence/hosting_addresses.py`,
   `tests/test_hosting_addresses.py`, `tests/test_route_recovery.py`,
   `src/maimai_intelligence/browser_bundle.py` and `docs/BROWSER_APPLICATION.md`
   explain Pages redirect/HTML-injection behavior. Retain host-independent URL
@@ -162,7 +223,7 @@ and web build output. In addition to the steps above:
   `tests/browser/release-transition-server.mjs` and
   `tests/browser/release-transition.spec.js` explicitly disclaim real Pages/DNS
   verification; keep those boundaries.
-- Step 9: review operational instructions in `docs/architecture/REVISION.md`,
+- Step 8: review operational instructions in `docs/architecture/REVISION.md`,
   `docs/architecture/ROLLOUT_RECOVERY.md`, `docs/DIAGNOSTIC_LOGGING.md`,
   `docs/PLAYER_IMPORT_MERGE_CHECKLIST.md`, `docs/PLAYER_IMPORT_RELEASE_PLAN.md`,
   `docs/STATIC_SITE_METADATA.md`, `docs/stripe-support.md` and
@@ -194,7 +255,7 @@ to served bytes needs its own reviewed build and publication acceptance.
 | `tests/test_release_assembly.py` | Works unchanged: host-independent inventory/byte/integrity tests. `tests/test_composition_capacity.py` already runs actual assembly and receipt checks under both Pages and Workers profiles. |
 | `tests/test_public_release.py` | Works unchanged: the Worker review test checks identical assets, Workers receipt identity and both hosts' capacity errors. `_headers` and route assertions concern the shared static tree. |
 | `.github/workflows/ci.yml` | The cited Pages Functions step is already gone; current usage CI tests the route bridge. Keep it. Pure pilot-inspection fixtures were added to browser CI. |
-| `scripts/build_maishift_pilot.py` | Works unchanged: bounded catalog parts, static file closure, CSP and `_headers` remain applicable to the asset-only Worker. Clarified line 90's old Pages-only size-limit comment; no generated bytes change. Line 148's `href="support.html"` rewrite is an inert no-op: the current creator-support fragment uses `button id="support-open"`, and `/support.html` is covered by `_redirects`. It does not affect Worker-only behavior. |
+| `scripts/build_maishift_pilot.py` | Works unchanged: bounded catalog parts, static file closure, CSP and `_headers` remain applicable to the asset-only Worker. The catalog-size comment already describes either host's 25 MiB limit. The `href="support.html"` rewrite is an inert no-op for the current creator-support fragment, which uses `button id="support-open"`. Separately, `tests/test_release_tools.py` covers retained `/support.html` redirect bytes. Neither needs a Worker-only behavior change. |
 | `docs/PUBLIC_RELEASE.md` | Misleading historical Pages authorization text corrected to describe both-hosts and the explicitly gated Worker-only path. |
 | Pages assertions in `tests/test_release_tools.py` | Dead only after retirement of new both-hosts writes; keep now. They exercise Pages deployment/preview receipts and reject Worker-only hosting schema where a Pages review is required. Separate Worker-only tests cover the replacement path. |
 | `_redirects` guard in `tests/test_release_tools.py` | Works unchanged and must survive retirement. `metadata_changes`/`release_redirects` bind exact bytes and require permission for changes; Worker-only preparation uses these same functions. `site_worker.configuration` points static assets at the complete public tree with `auto-trailing-slash`, with no application Worker bypassing asset headers/redirects. |

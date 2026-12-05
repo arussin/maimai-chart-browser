@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto';
 
 const PAGES = /<!-- Cloudflare Pages Analytics --><script(?=[\t\n\f\r ])((?:[^"'<>]|"[^"]*"|'[^']*')*)><\/script><!-- Cloudflare Pages Analytics -->/g;
 const BUILT = /<script defer src='https:\/\/static\.cloudflareinsights\.com\/beacon\.min\.js' data-cf-beacon='\{"token": "[0-9a-f]{32}"\}'><\/script>/g;
-const PREVIEW_HOST = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.maimai-party\.pages\.dev$/;
+const PREVIEW_HOST = /^(?!xn--)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.maimai-party\.pages\.dev$/;
 const BEACON = 'https://static.cloudflareinsights.com/beacon.min.js';
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 

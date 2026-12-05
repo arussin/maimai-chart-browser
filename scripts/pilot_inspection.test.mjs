@@ -122,7 +122,7 @@ test('preview hosts require one ASCII DNS label of at most 63 characters', () =>
     assert.equal(approvedPilotTarget(new URL(origin)), true, origin);
     assert.deepEqual(deliveryArguments([root, '--origin', origin]).origins, [origin]);
   }
-  for (const label of ['', 'a.b', '-a', 'a-', 'foo_bar', 'a'.repeat(64)]) {
+  for (const label of ['', 'a.b', '-a', 'a-', 'foo_bar', 'a'.repeat(64), 'xn--jrw', '曲']) {
     const origin = `https://${label}.maimai-party.pages.dev`;
     assert.equal(approvedPilotTarget(new URL(origin)), false, origin);
     assert.throws(() => deliveryArguments([root, '--origin', origin]), origin);
