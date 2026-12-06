@@ -5,21 +5,40 @@ For the fixed Access-protected Worker-only rehearsal, use
 
 ## Current production
 
-Since 24 November 2026 production is Pages deployment
-`d304f59d-75c2-4e44-90b3-8f8b7da32550`
-(<https://d304f59d.maimai-party.pages.dev>), an interface release built from
-`main` at `84624211d1200320f8828b7141ca7afad6f85bd7`. The catalog is unchanged
-(`research-38c3efcc0fdf`) and the Workers were not redeployed. The rollback
-deployment is `4e3cff52-0792-4210-b37d-2cd25c18b0dd`, the 22 November release
-from `d802c2d2b0d070ea753fdc5ca575416eaaf3362b`.
+Since 6 December 2026 (04:52 UTC) production is Pages deployment
+`9c7ca136-e52f-4971-9ec4-bde6bbae4a0a`
+(<https://9c7ca136.maimai-party.pages.dev>), an interface release built from
+`main` at `1120d47110b35fbc82b49658217915e9a1f6d772`. The catalog is unchanged
+(`research-38c3efcc0fdf`). The rollback deployment is
+`d304f59d-75c2-4e44-90b3-8f8b7da32550`, the 24 November release from
+`84624211d1200320f8828b7141ca7afad6f85bd7`.
 
-The release was prepared, previewed (`cbe6bb19-5806-48fa-bab8-3043365d6fdd`),
-approved and recorded with the release driver described below. Its
-`deployment.json`, in the release folder `interface-20261124`, is the full
-record: source, changes, checks before and after publication, the approval and
-the upload command. `C:\Dev\maimai\WORKSPACE-RETENTION.md` lists that folder,
-its archive and what the next release is built on. Update this section after
-each production release; the driver's `status` names it as the last step.
+It is the first release published to both hosts. The same files are version
+`297c9b75-a5b9-4df3-bb6c-101db70556e1` of the Worker `maimai-party-site`,
+deployed at 100% after Pages was published. That Worker has no route and no
+`workers.dev` address, so Pages still answers `maimai.party`; the other Workers
+were not redeployed. Until the cutover every production release goes to both
+hosts in this order.
+
+Three things are new in the published files: the analytics tag is part of the
+pages (the Pages project's own insertion was switched off before the release, and
+`/support` carries no tag), `_redirects` carries the 35 alias lines, and
+`_headers` adds `Access-Control-Allow-Origin: *` and `X-Robots-Tag: noindex` for
+the `pages.dev` address.
+
+The release was prepared, previewed (`76d7de91-fdc6-4805-8d0c-7864ad9f0097`),
+uploaded to the Worker as an inactive version and compared there, approved, and
+recorded with the release driver described below. The Worker version was
+checked against the release with a full sweep of 73,914 addresses and the
+2,893-case sample; its differences from the release, all effects of a version
+address outside the zone, were accepted by name
+([Comparing a host with a release](HOSTING_COMPARISON.md)). The release folder
+`interface-20261205` holds the full record: `deployment.json` (source, changes,
+checks before and after publication, the approval and the upload command),
+`worker-version.json` and `worker-deployment.json`.
+`C:\Dev\maimai\WORKSPACE-RETENTION.md` lists that folder, its archive and what
+the next release is built on. Update this section after each production
+release; the driver's `status` names it as the last step.
 
 The [3 October 2026 release](PRODUCTION_RELEASE_20261003.md) and the launch
 record further down (12 September) are historical, not the current deployment.
