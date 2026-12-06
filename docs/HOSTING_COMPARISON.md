@@ -161,9 +161,8 @@ window so it can be subtracted from analytics.
   of every shape, deployed with and without the generated lines and asked the same 846
   cases: every `GET` and `HEAD` answer was identical, header for header, and nothing
   looped. The one difference: a line in `_redirects` applies to every method, so a `POST`
-  to an alternative address is redirected (308) where Pages alone refuses it (405). No
-  release has carried the lines yet; the first one that does is compared with production
-  before it is published.
+  to an alternative address is redirected (308) where Pages alone refuses it (405). The
+  release published on December 6, 2026 is the first to carry the lines.
 - The lines assume `html_handling: "auto-trailing-slash"` on the Worker. With another
   setting some of them would redirect a page to itself.
 - A Worker's version address cannot exercise zone rules, so there the song and version
@@ -177,7 +176,29 @@ window so it can be subtracted from analytics.
   difference between them, to be accepted by name. A hostname with a wildcard or a
   placeholder in such a rule is refused, because only the host's own matcher reads it.
 - A preview or version address adds its own `X-Robots-Tag: noindex`, so a check
-  against one reports it on every page until that is accepted for that address.
+  against one reports it on every page until that is accepted for that address. On a
+  Worker's version address it also replaces a stricter value from `_headers`
+  (`noindex, nofollow` on the support pages). A Pages preview adds it to 200 answers only,
+  so a `pair` of a preview with a version address reports it on every redirect, 304 and
+  404.
+- **On a 304 the two hosts send different headers.** A Worker repeats `ETag`,
+  `Content-Type` and its default `Cache-Control` on a 304. Pages leaves each of them out
+  unless `_headers` sets it. `pair` reports these as `revalidation-header:*`. Seen on
+  November 29 and again on December 5, 2026; nothing a browser acts on.
+- **A version address offers `zstd`.** Asked with a browser's `Accept-Encoding`, it answers
+  `zstd` where Pages answers `br`, and small files are 5 to 8% larger on the wire
+  (December 5, 2026: the home page 23,725 against 22,439 bytes). A hostname inside the zone
+  did not offer `zstd` when measured, so compare transfer sizes with `Accept-Encoding: br`
+  or on the production hostname, not from a browser-style request to a version address.
+- A `pages.dev` preview sends no `cf-cache-status` at all, so a `pair` against one reports
+  `[] -> ["HIT"]` on every answer the Worker serves.
+- **Two first requests for one missing file can differ.** The sample asks a missing
+  address with `GET` and `HEAD` at once. On production (Pages inside the zone, December 6,
+  2026) three such addresses with a cacheable extension answered one of the two with
+  `Cache-Control: max-age=14400` and `cf-cache-status: MISS`, and the other with
+  `no-store`. Asked one after another, and for a new address three times, every answer
+  was `no-store`. Read such a difference again before judging it, and look for it on the
+  Worker inside the zone, where a cached 404 for a hashed file would matter.
 - The reserved slug `index` is enforced where releases are built (Python). The browser's
   own route parser still accepts it; that changes with the next rebuilt browser assets.
 - The fetch tool speaks HTTP/1.1 from one location.
