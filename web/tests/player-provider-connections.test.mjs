@@ -445,6 +445,66 @@ test('detached popup proxies keep polling until the exact nonce is connected', a
   assert.deepEqual(Array.from(result.previousConnectionIDs), [prior.connectionID]);
 });
 
+test('status polling slows after the first fifteen seconds of sign-in', async () => {
+  let tick, period;
+  const { authorizeProvider: authorize } = await loadModule('views/player-provider-connections', {
+    Error,
+    DOMException,
+    AbortSignal,
+    AbortController,
+    URL,
+    TextDecoder,
+    setInterval: (callback, milliseconds) => {
+      tick = callback;
+      period = milliseconds;
+      return 1;
+    },
+    clearInterval() {},
+    setTimeout: () => 2,
+    clearTimeout() {},
+  });
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const browser = {
+    location: { origin: 'https://maimai.party' },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const popup = { closed: true, location: { href: '' }, close() {} };
+  let begin,
+    reads = 0;
+  const api = {
+    start: () => new Promise((resolve) => (begin = resolve)),
+    status: async () => {
+      reads++;
+      return [];
+    },
+    disconnect: async () => {},
+  };
+  const controller = new AbortController();
+  const waiting = authorize(api, 'diving-fish', popup, nonce, false, controller.signal, browser);
+  assert.equal(period, 1500);
+  // Nothing is asked before the sign-in page has opened.
+  tick();
+  await settle();
+  assert.equal(reads, 0);
+  begin('https://auth.diving-fish.com/oauth/authorize');
+  await settle();
+  const after = [];
+  // 119 ticks of 1.5 s fit before the 180 s limit.
+  for (let count = 1; count <= 119; count++) {
+    tick();
+    await settle();
+    after.push(reads);
+  }
+  assert.equal(after[9], 10);
+  assert.equal(after[10], 10);
+  assert.equal(after[11], 11);
+  assert.equal(after[19], 15);
+  assert.equal(reads, 64);
+  controller.abort();
+  await assert.rejects(waiting, { name: 'AbortError' });
+});
+
 test('offline scoped cleanup survives reload without scores or tokens and can be retried', async () => {
   const values = new Map(),
     calls = [];
