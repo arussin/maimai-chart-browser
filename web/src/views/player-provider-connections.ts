@@ -610,8 +610,13 @@ export async function authorizeProvider(
       const cancel = () => finish(new DOMException('Superseded operation', 'AbortError'));
       // COOP may detach WindowProxy while sign-in is still in progress. Only a
       // matching server nonce, explicit cancel, or the bounded timeout ends it.
+      // The popup's message is the usual signal and this is the fallback, so it
+      // asks every 1.5 s for the first 15 s of sign-in and every 3 s after that.
+      let ticks = 0;
       const timer = setInterval(() => {
-        if (started) void verify();
+        if (!started) return;
+        ticks++;
+        if (ticks <= 10 || ticks % 2 === 0) void verify();
       }, 1500);
       const timeout = setTimeout(
         () => finish(new ImportFailureError(unavailable, 'timeout')),
