@@ -118,6 +118,8 @@ for (const [what, prefix] of [
   ['the export jackets', 'export-artwork-'],
   ['the DXRating file metadata', 'import-dxrating-metadata-'],
   ['the provider import', 'import-provider-'],
+  ['the image nameplate', 'score-export-afterglow-artwork-'],
+  ['the image result artwork', 'score-export-result-artwork-'],
 ])
   test('the packaged build passes ' + what + ' to the retry in the form it reads', async () => {
     const assets = fileURLToPath(new URL('../../src/maimai_intelligence/assets/', import.meta.url));
@@ -146,10 +148,24 @@ for (const [what, prefix] of [
     const wrapper = /([\w$]+)\($/.exec(text.slice(0, at))?.[1];
     assert.ok(wrapper, 'the loader is passed straight to a function');
     assert.equal(text[at + loader.length], ')', 'as its only argument');
-    const defined = text.indexOf('function ' + wrapper + '(');
+    // The retry is written in this chunk, or in a shared chunk this one imports it from
+    // (once two chunks use it, the build keeps it apart from both).
+    const names = (list) => list.split(',').map((name) => name.split(' as '));
+    let home = text,
+      local = wrapper;
+    for (const [, list, file] of text.matchAll(/import\{([^}]*)\}from"\.\/([\w.-]+\.js)"/g)) {
+      const exported = names(list).find(([name, alias]) => (alias ?? name) === wrapper)?.[0];
+      if (!exported) continue;
+      home = await readFile(assets + 'browser/' + file, 'utf8');
+      local = names(/export\{([^}]*)\};?\s*$/.exec(home)?.[1] ?? '').find(
+        ([name, alias]) => (alias ?? name) === exported,
+      )?.[0];
+    }
+    assert.ok(local, 'the function is defined where it is imported from');
+    const defined = home.indexOf('function ' + local + '(');
     assert.notEqual(defined, -1);
     assert.ok(
-      text.slice(defined, defined + 400).includes('"?retry="'),
+      home.slice(defined, defined + 400).includes('"?retry="'),
       'the function the loader is passed to is the retry',
     );
     let asked;

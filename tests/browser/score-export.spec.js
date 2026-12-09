@@ -327,6 +327,32 @@ test('a renderer that failed to load is asked for again under a new address and 
   expect(asked).toEqual(['','?retry=1','?retry=2']);
 });
 
+test('image artwork that failed to load is asked for again by the next image under a new address',async({page})=>{
+  // The same memory covers the image's artwork files. An image is still made without
+  // them, so a plain import left every later image in the tab without its artwork.
+  const asked=[],paths=new Set();let answer='not-found';
+  await page.route(/\/score-export-result-artwork-[^/?]+\.js(\?[^/]*)?$/,route=>{
+    const url=new URL(route.request().url());
+    asked.push(url.search);paths.add(url.pathname);
+    if(answer==='not-found')return route.fulfill({status:404,contentType:'text/html',headers:{'Cache-Control':'public, max-age=31536000, immutable'},body:'<!doctype html><title>Not found</title>'});
+    return route.continue();
+  });
+  await boot(page);await importData(page,await fixture(page));
+  await page.locator('#player-export-best50').click();await expect(dialog(page)).toBeVisible();
+  await generate(page);
+  expect(asked).toEqual(['']);
+  answer='there';
+  const address=page.url();
+  await generate(page);
+  expect(asked).toEqual(['','?retry=1']);
+  expect([...paths]).toHaveLength(1);
+  expect([...paths][0]).toMatch(/\/browser\/score-export-result-artwork-[A-Z0-9]+\.js$/);
+  expect(page.url()).toBe(address);
+  // Artwork that loaded is kept: another image asks for nothing new.
+  await generate(page);
+  expect(asked).toEqual(['','?retry=1']);
+});
+
 test('an import without version evidence requires a choice and changing version discards the previous preview',async({page})=>{
   await boot(page);await importData(page,await fixture(page,{version:false}));
   await page.locator('#player-export-best50').click();
