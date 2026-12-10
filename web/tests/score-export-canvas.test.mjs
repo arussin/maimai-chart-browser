@@ -14,6 +14,9 @@ import {
   ratingTier,
 } from '../src/views/score-export-style.ts';
 import { stagingSource } from '../staging-profile.mjs';
+import { loadModule } from './module.mjs';
+
+const { retryableImport } = await loadModule('runtime/retry-import');
 
 test('official result sprite positions preserve every observed decimal', () => {
   for (const [value, expected] of [
@@ -217,13 +220,30 @@ function loaderFixture(
   );
   // The staging build compiles this source with its one credential policy changed.
   const source = staging ? stagingSource('src/views/score-export-canvas.ts', packaged) : packaged;
-  // Keep this test offline while observing exactly which packaged modules the loader requests.
-  const loaderSource = source
-    .slice(source.indexOf('async function jackets('), source.indexOf('/** Local image preparation'))
-    .replace(
-      /import\('(\.\/score-export-[^']+\.json)'\)\.then\(\(module\) => module\.default\)/g,
-      'loadArtwork("$1")',
-    );
+  const loaderSource = source.slice(
+    source.indexOf('async function jackets('),
+    source.indexOf('/** Local image preparation'),
+  );
+  // Keep this test offline while observing exactly which packaged modules the loader requests:
+  // each artwork loader the source declares is rebuilt here with the real retry around a
+  // local read, and the loader itself may import nothing on its own.
+  const declared = [
+    ...source.matchAll(
+      /^const (\w+) = retryableImport\(\s*\(\) => import\('(\.\/score-export-[^']+\.json)'\),?\s*\);$/gm,
+    ),
+  ];
+  assert.equal(declared.length, 2, 'both artwork files go through the retry');
+  assert.doesNotMatch(loaderSource, /\bimport\(/);
+  let unavailable = unavailableArtwork;
+  const loadArtwork = async (module) => {
+    importedModules.push(module);
+    if (module === unavailable) throw new Error('Packaged artwork unavailable');
+    return {
+      default: packagedArtwork
+        ? JSON.parse(readFileSync(new URL('../src/views/' + module, import.meta.url), 'utf8'))
+        : {},
+    };
+  };
   let now = 0,
     nextTimer = 0,
     fallbacks = 0;
@@ -280,13 +300,9 @@ function loaderFixture(
   }
   const loader = runInNewContext('(' + stripTypeScriptTypes(loaderSource) + ')', {
     ratingTier,
-    async loadArtwork(module) {
-      importedModules.push(module);
-      if (module === unavailableArtwork) throw new Error('Packaged artwork unavailable');
-      return packagedArtwork
-        ? JSON.parse(readFileSync(new URL('../src/views/' + module, import.meta.url), 'utf8'))
-        : {};
-    },
+    ...Object.fromEntries(
+      declared.map(([, name, module]) => [name, retryableImport(() => loadArtwork(module))]),
+    ),
     Date: { now: () => now },
     URL,
     AbortController,
@@ -303,6 +319,9 @@ function loaderFixture(
     },
     setNow(value) {
       now = value;
+    },
+    setUnavailableArtwork(module) {
+      unavailable = module;
     },
     expire() {
       for (const [id, timer] of [...timers])
@@ -395,6 +414,30 @@ test('missing Afterglow nameplate emits the existing finite fallback and keeps j
   assert.equal(fixture.fallbacks, 1);
   assert.ok(images.has('jacket:synthetic'));
   assert.equal(fixture.requests.length, 1);
+  assert.equal(fixture.timers.size, 0);
+});
+
+test('a failed artwork load is tried again for the next image and loaded artwork is kept', async () => {
+  const afterglow = './score-export-afterglow-artwork.json',
+    result = './score-export-result-artwork.json';
+  const fixture = loaderFixture(() => undefined, {
+    packagedArtwork: true,
+    unavailableArtwork: result,
+  });
+  let images = await fixture.load([]);
+  assert.equal(fixture.fallbacks, 1);
+  assert.ok(![...images.keys()].some((key) => key.startsWith('art:')));
+  assert.deepEqual(fixture.importedModules.sort(), [afterglow, result]);
+  // A browser would answer a second plain import of the failed file from memory, so
+  // before the retry every later image in the tab stayed without its artwork.
+  fixture.setUnavailableArtwork(undefined);
+  images = await fixture.load([]);
+  assert.equal(fixture.fallbacks, 1, 'the second image reports nothing');
+  assert.ok(images.has('art:nameplate'));
+  assert.ok(images.has('art:result:fc'));
+  assert.deepEqual(fixture.importedModules.sort(), [afterglow, result, result]);
+  await fixture.load([]);
+  assert.equal(fixture.importedModules.length, 3, 'artwork that has loaded is not asked for again');
   assert.equal(fixture.timers.size, 0);
 });
 

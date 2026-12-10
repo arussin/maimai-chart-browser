@@ -124,6 +124,13 @@ controls, export, staging usage and tabs opened on both versions. Convergence:
 observe at least 60 seconds, final 30 seconds agreeing; preserve initial failures
 and delayed rereads, not just successful retries.
 
+Start the live sample only after repeated reads of the staging origin have shown
+the target version alone for 60 seconds. A deployment usually reaches every answer
+within a few seconds, but on December 9, 2026 one took about 30 seconds: a sample
+begun 17 seconds after that deployment read the replaced version for its first 14
+seconds and failed. A sample that straddles the change is not a content failure;
+keep it beside the sample taken after the reads settled, and record both.
+
 Checks JSON retains ordinary `passed`, `manifest_sha256`, `live_manifest_sha256`
 (deploy/recovery), and `checks`. Add `staging_evidence` with `environment`, `host`
 (origin above), `version_id`, and the **candidate driver's** `inventory_sha256`

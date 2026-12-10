@@ -2,6 +2,14 @@ import { paintAfterglowBest50, paintAfterglowAchievement } from './afterglow-pai
 import type { PlayerChart, PlayerRecord } from '../domain/player-data';
 import { ratingTier } from './score-export-style';
 import type { Best50Export, ExportPlayerRating } from '../domain/score-export';
+import { retryableImport } from '../runtime/retry-import';
+
+// A second try after a failed load asks for the file under a new address (retry-import.ts).
+// Without it one failed load would leave every later image in this tab without the artwork.
+// Exact reviewed nameplate bytes; the legacy background/character bundle is unused.
+// Its source/hash remain recorded in docs/score-export-artwork-provenance.json.
+const afterglowArtwork = retryableImport(() => import('./score-export-afterglow-artwork.json'));
+const resultArtwork = retryableImport(() => import('./score-export-result-artwork.json'));
 
 export interface ExportCanvasOptions {
   artworkFallback?(): void;
@@ -53,10 +61,8 @@ async function jackets(
   try {
     const artwork = await Promise.race([
       Promise.all([
-        // Exact reviewed nameplate bytes; the legacy background/character bundle is unused.
-        // Its source/hash remain recorded in docs/score-export-artwork-provenance.json.
-        import('./score-export-afterglow-artwork.json').then((module) => module.default),
-        import('./score-export-result-artwork.json').then((module) => module.default),
+        afterglowArtwork().then((module) => module.default),
+        resultArtwork().then((module) => module.default),
       ]).then(([common, result]) => ({ ...common, ...result })),
       new Promise<undefined>((resolve) => {
         timer = window.setTimeout(() => resolve(undefined), 5000);
