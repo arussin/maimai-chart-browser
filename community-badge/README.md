@@ -38,14 +38,47 @@ until their own cache expires; changing the internal key cannot purge those cach
 
 ## Network policy and owner rollout
 
-The November 22 local source in
-`C:\Dev\tidbyt-suite\cloudflare\traffic-worker\traffic-networks.mjs` is the
-dashboard feed's policy source. Its byte-identical copy here excludes AS132203
-using `clientAsn_neq: "132203"` inside `AND`, alongside the existing user-agent
-exclusions. The query uses `viewer.zones`, `ZoneHttpRequestsAdaptiveGroupsFilter_InputObject`,
-`CF_ZONE_ID`, the exact `maimai.party` host and `eyeball` source for both totals
-and countries. The policy applies only to maimai.party; the Free-plan site must
-not receive this field. Other scanner traffic can still contribute.
+`traffic-networks.mjs` here and in
+`C:\Dev\tidbyt-suite\cloudflare\traffic-worker` must be byte-identical. It excludes
+AS132203 by a tag set at the edge, not by network number. One security custom rule
+on the maimai.party zone matches the network with the Skip action and logging on;
+it changes nothing for the visitor and records the request with security action
+`skip`. The query sends `securityAction_neq: "skip"` inside `AND`, alongside the
+existing user-agent exclusions. The query uses `viewer.zones`,
+`ZoneHttpRequestsAdaptiveGroupsFilter_InputObject`, `CF_ZONE_ID`, the exact
+`maimai.party` host and `eyeball` source for both totals and countries. Other
+scanner traffic can still contribute.
+
+Why the tag: Cloudflare exposes the network field (`clientAsn`) only to zones on a
+paid plan, and a Free zone rejects the whole query that names it. A Free zone
+accepted a query that filters on the security action. That a Free zone records the
+tag has not been seen: the rule has only run on a paid zone. The earlier policy,
+`synthetic-hosting-networks-excluded-20261122`, sent `clientAsn_neq: "132203"`.
+Over a full day (November 27 16:00 to November 28 16:00 UTC) both filters gave the
+same visits, requests and country order on the live zone.
+
+Limits of the tag:
+
+- The clause goes only to maimai.party, the zone that has the rule. On a zone
+  without it the clause hides nothing.
+- Requests made before the rule existed (2026-11-27T15:57Z) carry no tag. The
+  first tagged reading is from 15:59, so the rolling 30-day window is fully covered
+  from 2026-12-27T16:00Z. **Do not deploy the badge from this source before then:**
+  the count would include the network's earlier requests, with no error. Nothing in
+  the code enforces the date.
+- If the zone gets another custom rule, the tagging rule must stay last, and no
+  other rule may use Skip, or its requests leave the counts too.
+- The dataset keeps one security action for each request. Anything that ends or
+  challenges the network's requests records its own action in place of the tag, and
+  the network is counted again: rate limiting, a managed rule, an IP access rule,
+  Super Bot Fight Mode, or Bot Fight Mode, which a custom rule cannot skip. Keep
+  those from acting on the tagged network.
+- Nothing fails when the tag stops working. The query succeeds and the count rises.
+  After any change of plan or of the zone's security settings, read the zone's raw
+  sampled request rows, which carry the network number on every plan, and confirm
+  that the network's rows show `skip` and no other network's do.
+- Adding a network means adding it to the edge rule and to `AUTOMATION_NETWORKS`,
+  which the SVG description lists.
 
 `traffic-policy.mjs` is **untouched** and remains byte-identical to the feed.
 `X-Traffic-Policy` is unchanged; `X-Traffic-Network-Policy` identifies the added
@@ -62,26 +95,30 @@ node tools/build-assets.mjs
 node --test tests/*.test.mjs
 ```
 
-Owner checklist:
+Owner checklist for the tag policy. The badge it replaces is the zone-scoped v6
+build with the network-number policy (seen live on December 11, 2026:
+`X-Traffic-Network-Policy: synthetic-hosting-networks-excluded-20261122`), so no
+setting, binding or token changes:
 
-1. Save the currently deployed badge version/configuration. **Settings first:**
-   add `CF_ZONE_ID` for maimai.party and ensure `CF_ANALYTICS_TOKEN` has
-   **Zone > Analytics > Read** on that zone. Retain `CF_ACCOUNT_ID` and the old
-   token's existing permissions during the rollback window so the old code keeps
-   working. No account ID, token or account state was accessed for this change.
-2. Verify the maimai.party zone accepts the exact network-filtered query with
-   that token; the local dashboard source records success on this paid zone but
-   this task performs no live verification. Do not broaden the query to Free
-   zones or silently remove the filter on an error. Run the policy parity guard.
+1. Not before 2026-12-27T16:00Z. Save the currently deployed badge version.
+2. Confirm the tagging rule is enabled, last in order, with Skip and logging, and
+   that no other rule on the zone records Skip. Confirm no other security product
+   records an action for the network. Verify the zone accepts the exact
+   tag-filtered query with the badge's token, and compare one complete 30-day
+   window against the network-number filter while the zone can still run it. Do
+   not silently remove the filter on an error. Run the policy parity guard.
 3. Deploy the badge code, generated assets and all imported policy modules with
-   the existing `/badges/community.svg` route and existing logging settings.
-   Check `X-Badge-State: fresh`, both policy headers, the SVG exclusion text and
-   the 30-day query window. Internal cache starts cold; v5 is deliberately unused.
-4. On failure, prefer retaining the new code's labelled v6 stale cache while
-   correcting configuration. If code rollback is necessary, restore the saved
-   version with its retained `CF_ACCOUNT_ID` and token permissions. That version
-   again shows account-scoped counts including the scanner network: do not describe
-   it as network-filtered. Keep v6 cache separate; do not relabel/copy v5 values.
+   the existing `/badges/community.svg` route and existing logging settings, and
+   the dashboard feed with the same `traffic-networks.mjs`. Check
+   `X-Badge-State: fresh`, both policy headers on both Workers, the SVG exclusion
+   text and the 30-day query window. The internal cache starts cold under the new
+   policy name; entries stored under the earlier policy name are not read.
+4. On failure, prefer keeping the new code's labelled stale cache while correcting
+   the cause. While the zone is on a paid plan, a code rollback restores the saved
+   version, which gives the same counts by network number. **Once the zone is on
+   the Free plan, do not roll back to it: fix forward.** That version names a field
+   a Free zone rejects, so every refresh would fail and the badge would show
+   unavailable.
    No static site release is involved.
 
 The SVG embeds artwork, flags and lettering without external asset requests. See ARTWORK.md and artwork/provenance.json for attribution and hashes.

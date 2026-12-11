@@ -76,13 +76,19 @@ The three query templates in cloudflare-dashboard/ require an existing authorize
 
 The community badge and Tidbyt traffic Worker share the identified-automation policy in [traffic-policy.mjs](../community-badge/traffic-policy.mjs). It excludes identifiable tests, monitors and crawlers using 50 user-agent patterns and two exact client names. Ordinary or unknown browser identities remain eligible, so the result is not a count of unique humans and cannot reliably remove tests that impersonate normal browsers.
 
-The badge's pending v6 source also shares the dashboard feed's
-[network policy](../community-badge/traffic-networks.mjs): `clientAsn_neq: "132203"`
-excludes Tencent Cloud Hong Kong for **maimai.party only**, using zone-scoped
-analytics. The user-agent policy is unchanged. Keep both policy files byte-identical
-with `C:\Dev\tidbyt-suite\cloudflare\traffic-worker` and run the badge's
-`tools/check-policy-sync.mjs` before publishing either Worker. A Free-plan zone
-rejected this field in the dashboard rollout; do not apply it to other hosts.
+The badge's v6 source also shares the dashboard feed's
+[network policy](../community-badge/traffic-networks.mjs). It excludes Tencent
+Cloud Hong Kong for **maimai.party only**, using zone-scoped analytics. A security
+custom rule on the zone tags that network's requests with the Skip action, which
+changes nothing for the visitor, and the query sends `securityAction_neq: "skip"`.
+It does not name the network: a Free-plan zone rejects any query that uses the
+network field. The tag exists from 2026-11-27T16:00Z, so a window that starts
+earlier still counts the network. The dataset keeps one security action for each
+request, so nothing else may challenge or block that network, and a count that
+rises with no error is the sign the tag has stopped. The user-agent policy is unchanged. Keep both
+policy files byte-identical with `C:\Dev\tidbyt-suite\cloudflare\traffic-worker`
+and run the badge's `tools/check-policy-sync.mjs` before publishing either Worker.
+Send the clause only to a zone that has the tagging rule.
 The badge owner must set `CF_ZONE_ID` and grant `CF_ANALYTICS_TOKEN`
 **Zone > Analytics > Read** for maimai.party before deploying new code.
 V6 cache keys/snapshots include the zone/query policy and cannot reuse account-scoped
