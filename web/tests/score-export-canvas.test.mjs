@@ -178,7 +178,7 @@ test('Afterglow wrappers retain typed models, selected version artwork and indep
     assert.equal(args[2], options);
     assert.equal(args[3], logoVersion || '');
     assert.equal(args[4], 0);
-    assert.equal(args.length, 5, 'No legacy artwork mode or decorative partner is prepared');
+    assert.equal(args.length, 5, 'Best 50 keeps five seconds; no legacy mode or partner');
     assert.deepEqual(painted.at(-1), [document, model, images, options]);
   }
   for (const value of [
@@ -205,7 +205,8 @@ test('Afterglow wrappers retain typed models, selected version artwork and indep
     assert.deepEqual(Array.from(args[1]), [input.chart]);
     assert.equal(args[3], '', 'Single records never request a game-version logo');
     assert.equal(args[4], Number.isSafeInteger(value) && value >= 0 ? value : undefined);
-    assert.equal(args.length, 5, 'Legacy partner preference is not repurposed');
+    assert.equal(args[5], 10000, 'One cover is given ten seconds');
+    assert.equal(args.length, 6, 'Legacy partner preference is not repurposed');
     assert.deepEqual(painted.at(-1), [document, input, images, options]);
   }
 });
@@ -246,7 +247,8 @@ function loaderFixture(
   };
   let now = 0,
     nextTimer = 0,
-    fallbacks = 0;
+    fallbacks = 0,
+    smallerCovers = 0;
   const timers = new Map(),
     requests = [],
     timerDurations = [],
@@ -317,6 +319,9 @@ function loaderFixture(
     get fallbacks() {
       return fallbacks;
     },
+    get smallerCovers() {
+      return smallerCovers;
+    },
     setNow(value) {
       now = value;
     },
@@ -332,7 +337,15 @@ function loaderFixture(
     },
     load(
       charts = [{ chartID: 'synthetic' }],
-      { version = '', rating, artworkURL, versionLogoURL, jacketFallbackURL } = {},
+      {
+        version = '',
+        rating,
+        artworkURL,
+        versionLogoURL,
+        jacketFallbackURL,
+        prepareJackets,
+        patience,
+      } = {},
     ) {
       return loader(
         document,
@@ -341,14 +354,19 @@ function loaderFixture(
           translate: (key) => key,
           jacketURL,
           jacketFallbackURL,
+          prepareJackets,
           artworkURL,
           versionLogoURL,
           artworkFallback: () => {
             fallbacks++;
           },
+          jacketUpgradeFallback: () => {
+            smallerCovers++;
+          },
         },
         version,
         rating,
+        ...(patience === undefined ? [] : [patience]),
       );
     },
   };
@@ -486,6 +504,185 @@ test('async reviewed jacket resolution retains same-origin fetch privacy and rem
   assert.equal(fixture.timerDurations.at(-1), 2000, 'Resolution consumes the shared5s budget');
   assert.equal(fixture.timers.size, 0);
   assert.equal(fixture.fallbacks, 0);
+});
+
+test('the cover resolver starts once the interface artwork has settled, before any image is loaded, and only once', async () => {
+  const preferred = '/media/' + '1'.repeat(64) + '.webp';
+  const thumbnail = '/media/' + '0'.repeat(64) + '.webp';
+  const started = [],
+    charts = [{ chartID: 'one' }, { chartID: 'two' }];
+  const fixture = loaderFixture(() => preferred, { packagedArtwork: true });
+  const images = await fixture.load(charts, {
+    jacketFallbackURL: () => thumbnail,
+    prepareJackets(...given) {
+      // Nothing is asserted in here: the loader ignores whatever this throws.
+      started.push({
+        given,
+        modules: fixture.importedModules.length,
+        decoded: fixture.decodedSources.length,
+        requests: fixture.requests.length,
+      });
+    },
+  });
+  assert.equal(started.length, 1);
+  assert.equal(started[0].given.length, 1);
+  assert.equal(started[0].given[0], charts, 'It is told which charts, to decide for itself');
+  assert.deepEqual(
+    [started[0].modules, started[0].decoded, started[0].requests],
+    [2, 0, 0],
+    'After both artwork files, which it must not slow down; before any embedded image or cover',
+  );
+  // An export whose interface artwork fails is the slow one that needs the early start most.
+  const calls = [];
+  const degraded = loaderFixture(() => preferred, {
+    packagedArtwork: true,
+    unavailableArtwork: './score-export-result-artwork.json',
+  });
+  const kept = await degraded.load(charts, {
+    jacketFallbackURL: () => thumbnail,
+    prepareJackets() {
+      calls.push([degraded.decodedSources.length, degraded.requests.length]);
+    },
+  });
+  assert.deepEqual(calls, [[0, 0]], 'Still once, and still before any image');
+  assert.ok(kept.has('jacket:one') && kept.has('jacket:two'));
+  assert.equal(degraded.fallbacks, 1);
+  assert.equal(degraded.timers.size, 0);
+  assert.equal(fixture.importedModules.length, 2);
+  assert.ok(images.has('jacket:one') && images.has('jacket:two'));
+  assert.equal(fixture.fallbacks, 0);
+  assert.equal(fixture.timers.size, 0);
+});
+
+test('a cover resolver that cannot start leaves the export as it was', async () => {
+  const preferred = '/media/' + '1'.repeat(64) + '.webp';
+  const fixture = loaderFixture(() => preferred);
+  const images = await fixture.load(undefined, {
+    prepareJackets() {
+      throw new Error('The resolver could not start');
+    },
+  });
+  assert.ok(images.has('jacket:synthetic'));
+  assert.equal(fixture.requests.length, 1);
+  assert.equal(fixture.fallbacks, 0);
+  assert.equal(fixture.timers.size, 0);
+});
+
+test('a larger cover resolved after five seconds is kept only where ten are allowed', async () => {
+  const preferred = '/media/' + '1'.repeat(64) + '.webp';
+  const thumbnail = '/media/' + '0'.repeat(64) + '.webp';
+  const slow = (patience) => {
+    const fixture = loaderFixture(
+      async () => {
+        fixture.setNow(7000);
+        return preferred;
+      },
+      {
+        fetchResponse(url) {
+          const dataURL =
+            'data:image/webp;base64,' + (url.pathname === preferred ? 'AQ==' : 'AA==');
+          return { ok: true, blob: async () => ({ type: 'image/webp', size: 32, dataURL }) };
+        },
+      },
+    );
+    return fixture
+      .load(undefined, { jacketFallbackURL: () => thumbnail, patience })
+      .then((images) => ({ fixture, image: images.get('jacket:synthetic') }));
+  };
+  const achievement = await slow(10000);
+  assert.equal(achievement.image.src, 'data:image/webp;base64,AQ==', 'The larger cover is used');
+  assert.equal(achievement.fixture.timerDurations.at(-1), 3000, 'Three of ten seconds remain');
+  assert.equal(
+    achievement.fixture.timerDurations[0],
+    7000,
+    'The interface artwork may take seven of the ten, leaving three for the cover',
+  );
+  assert.equal(achievement.fixture.fallbacks, 0);
+  assert.equal(achievement.fixture.smallerCovers, 0);
+  assert.equal(achievement.fixture.timers.size, 0);
+  const best50 = await slow();
+  assert.equal(best50.image.src, 'data:image/webp;base64,AA==', 'The thumbnail is kept');
+  assert.equal(best50.fixture.requests.length, 1, 'No larger cover is asked for after five');
+  assert.equal(best50.fixture.timerDurations[0], 5000, 'The interface artwork wait is unchanged');
+  assert.equal(best50.fixture.fallbacks, 1);
+  assert.equal(best50.fixture.smallerCovers, 1);
+  assert.equal(best50.fixture.timers.size, 0);
+});
+
+test('a cover is reported when its larger one was not obtained (failed, late, or never asked in time), not for other artwork or where there is none', async () => {
+  const preferred = '/media/' + '1'.repeat(64) + '.webp';
+  const thumbnail = '/media/' + '0'.repeat(64) + '.webp';
+  const answer = (missing) => (url) =>
+    url.pathname === missing
+      ? { ok: false, blob: async () => ({ type: 'text/html', size: 32 }) }
+      : { ok: true, blob: async () => ({ type: 'image/webp', size: 32 }) };
+  // The larger cover is missing: the thumbnail stays and the cover is reported once.
+  let fixture = loaderFixture(() => preferred, { fetchResponse: answer(preferred) });
+  let images = await fixture.load(undefined, { jacketFallbackURL: () => thumbnail });
+  assert.ok(images.has('jacket:synthetic'));
+  assert.deepEqual([fixture.fallbacks, fixture.smallerCovers], [1, 1]);
+  // The larger cover is the only one asked for, and it is missing.
+  fixture = loaderFixture(() => preferred, { fetchResponse: answer(preferred) });
+  images = await fixture.load();
+  assert.equal(images.has('jacket:synthetic'), false);
+  assert.deepEqual([fixture.fallbacks, fixture.smallerCovers], [1, 1]);
+  // The resolver itself fails, so nobody knows whether a larger cover exists: reported,
+  // because the next image may well get one.
+  fixture = loaderFixture(async () => {
+    throw new Error('The resolver did not load');
+  });
+  images = await fixture.load(undefined, { jacketFallbackURL: () => thumbnail });
+  assert.ok(images.has('jacket:synthetic'));
+  assert.equal(fixture.requests.length, 1);
+  assert.deepEqual([fixture.fallbacks, fixture.smallerCovers], [1, 1]);
+  // The thumbnail used the whole clock, so the resolver is never asked: reported too.
+  const late = loaderFixture(() => preferred, {
+    fetchResponse() {
+      late.setNow(5000);
+      return { ok: true, blob: async () => ({ type: 'image/webp', size: 32 }) };
+    },
+  });
+  images = await late.load(undefined, { jacketFallbackURL: () => thumbnail });
+  assert.equal(images.has('jacket:synthetic'), false, 'This image has no cover at all');
+  assert.equal(late.requests.length, 1, 'The larger cover is never requested');
+  assert.deepEqual([late.fallbacks, late.smallerCovers], [1, 1]);
+  assert.equal(late.timers.size, 0);
+  // The only cover this song has is its thumbnail, and that does not load. The resolver
+  // names the same address, so there is nothing sharper to try for: not reported.
+  fixture = loaderFixture(() => thumbnail, { fetchResponse: answer(thumbnail) });
+  images = await fixture.load(undefined, { jacketFallbackURL: () => thumbnail });
+  assert.equal(images.has('jacket:synthetic'), false);
+  assert.equal(fixture.requests.length, 2);
+  assert.deepEqual([fixture.fallbacks, fixture.smallerCovers], [1, 0]);
+  // The same when that one address is not an acceptable one.
+  fixture = loaderFixture(() => '/unreviewed.webp');
+  images = await fixture.load(undefined, { jacketFallbackURL: () => '/unreviewed.webp' });
+  assert.equal(fixture.requests.length, 0);
+  assert.deepEqual([fixture.fallbacks, fixture.smallerCovers], [1, 0]);
+  // The thumbnail is missing but the larger cover loads: nothing is smaller.
+  fixture = loaderFixture(() => preferred, { fetchResponse: answer(thumbnail) });
+  images = await fixture.load(undefined, { jacketFallbackURL: () => thumbnail });
+  assert.ok(images.has('jacket:synthetic'));
+  assert.deepEqual([fixture.fallbacks, fixture.smallerCovers], [1, 0]);
+  // No larger cover exists for this song: the resolver offers the thumbnail itself.
+  fixture = loaderFixture(() => thumbnail);
+  images = await fixture.load(undefined, { jacketFallbackURL: () => thumbnail });
+  assert.ok(images.has('jacket:synthetic'));
+  assert.equal(fixture.requests.length, 1);
+  assert.deepEqual([fixture.fallbacks, fixture.smallerCovers], [0, 0]);
+  // The resolver offers nothing at all.
+  fixture = loaderFixture(() => undefined);
+  images = await fixture.load(undefined, { jacketFallbackURL: () => thumbnail });
+  assert.ok(images.has('jacket:synthetic'));
+  assert.deepEqual([fixture.fallbacks, fixture.smallerCovers], [0, 0]);
+  // Other artwork that fails is recorded as before and is not a smaller cover.
+  fixture = loaderFixture(() => preferred, {
+    packagedArtwork: true,
+    unavailableArtwork: './score-export-result-artwork.json',
+  });
+  images = await fixture.load(undefined, { jacketFallbackURL: () => thumbnail });
+  assert.ok(images.has('jacket:synthetic'));
+  assert.deepEqual([fixture.fallbacks, fixture.smallerCovers], [1, 0]);
 });
 
 test('a successful larger jacket upgrades the already decoded ordinary thumbnail', async () => {

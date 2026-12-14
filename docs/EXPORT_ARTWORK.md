@@ -13,13 +13,24 @@ regions keep their accepted existing image; this index does not claim a reviewed
 China catalog projection. A jacketless song requires its own explicit binding.
 Missing overrides keep the thumbnail. Generation prepares ordinary thumbnails for
 all charts before starting optional larger-image upgrades. Both phases share one
-five-second image-preparation deadline and at most six concurrent jobs. A decoded
+image-preparation deadline and at most six concurrent jobs: five seconds for a
+Best 50, ten for an achievement image, whose single cover spans almost half its
+width (552 of 1,200 pixels). The interface-artwork scripts are waited for at most
+five seconds in a Best 50 and seven in an achievement image. For an achievement
+image of a JP or INTL chart the export resolver is requested as soon as that wait
+ends, so its download overlaps the embedded images and the thumbnail instead of
+starting after them; whatever it still needs once the thumbnail has settled comes
+out of the same deadline. A Best 50 requests the resolver after its thumbnails, as
+before, and charts of other regions never request it. When the larger cover of an
+achievement image could not be resolved or loaded in time, its dialog says the
+cover may not be at full size and suggests creating the image again; a Best 50
+keeps the plain message. A decoded
 thumbnail stays available if an upgrade fails, times out or finishes too late;
 identical ordinary and preferred URLs reuse the same image without another fetch.
 Missing or failed thumbnails can still receive a reviewed larger image when time
 remains. Very slow thumbnail or preceding interface-artwork loads can still leave
 neutral placeholders. PNG encoding and preview decoding follow image preparation
-and are outside that five-second deadline.
+and are outside that deadline.
 
 Image bytes are intentionally absent from the source package. The reviewed input
 store for this release is `C:\Dev\maimai\artwork-inputs\export-jackets-20261017`.
@@ -63,6 +74,9 @@ copy_export_artwork(reviewed_export_input, demo_output, paths=selected_media_pat
 
 Without an explicit source store, the release planner includes no larger image
 bytes. The export loader prepares accepted thumbnails first, preserving local operation.
+On such a site an achievement image of an indexed song keeps its thumbnail and the
+dialog says the cover may not be at full size; creating the image again does not
+change that until the larger images are supplied.
 A production release claiming larger-art coverage must supply and validate the
 complete store. Do not copy the full image store into source or every DevCache
 snapshot, and do not infer coverage from a demo screenshot.

@@ -18,6 +18,18 @@ export interface ExportCanvasOptions {
   jacketURL(chart: PlayerChart): string | undefined | Promise<string | undefined>;
   /** Accepted ordinary thumbnail, secured before optional larger-image upgrades. */
   jacketFallbackURL?(chart: PlayerChart): string | undefined | Promise<string | undefined>;
+  /**
+   * Starts loading whatever `jacketURL` will need for these charts, if anything. It waits
+   * for nothing and reports nothing. Left out, `jacketURL` loads it when first asked.
+   */
+  prepareJackets?(charts: readonly PlayerChart[]): void;
+  /**
+   * `jacketURL` did not answer in time, or the cover it named did not load, so the image
+   * has a smaller cover or none. When `jacketURL` gave no answer, nobody knows whether a
+   * larger cover exists. Not called for other artwork, nor where `jacketURL` answers with
+   * nothing or with the very address `jacketFallbackURL` gave, loaded or not.
+   */
+  jacketUpgradeFallback?(): void;
   /** Only reviewed, packaged interface artwork; never a provider image URL. */
   artworkURL?(key: string): string | undefined;
   versionLogoURL?(version: string): string | undefined;
@@ -42,21 +54,29 @@ async function jackets(
   options: ExportCanvasOptions,
   version: string,
   rating?: number,
+  // One clock for every image this export prepares.
+  patience = 5000,
 ) {
   const view = document.defaultView;
   const loaded = new Map<string, HTMLImageElement>();
   if (!view) return loaded;
   const window = view;
-  const deadline = Date.now() + 5000;
+  const deadline = Date.now() + patience;
   const queue: {
     key: string;
     source?: string;
     resolve?: () => ReturnType<ExportCanvasOptions['jacketURL']>;
     embedded: boolean;
+    preferred?: boolean;
   }[] = [];
   const upgrades: typeof queue = [],
     loadedSources = new Map<string, string>(),
-    reported = new Set<string>();
+    reported = new Set<string>(),
+    missed = new Set<string>(),
+    // What each chart's ordinary thumbnail was said to be, and the charts for which the
+    // larger cover turned out to be that same address.
+    ordinary = new Map<string, string>(),
+    plain = new Set<string>();
   let timer = 0;
   try {
     const artwork = await Promise.race([
@@ -65,7 +85,9 @@ async function jackets(
         resultArtwork().then((module) => module.default),
       ]).then(([common, result]) => ({ ...common, ...result })),
       new Promise<undefined>((resolve) => {
-        timer = window.setTimeout(() => resolve(undefined), 5000);
+        // Five seconds, as ever, on the five-second clock. A longer clock gives the
+        // interface artwork more of it and still leaves three seconds for the covers.
+        timer = window.setTimeout(() => resolve(undefined), Math.max(5000, patience - 3000));
       }),
     ]);
     if (!artwork) options.artworkFallback?.();
@@ -78,6 +100,16 @@ async function jackets(
     /* The Afterglow layout remains usable without decorative artwork. */
   } finally {
     window.clearTimeout(timer);
+  }
+  // The larger covers are resolved by a script of their own, and they are asked for last.
+  // Fetched only then, that script spent the time its covers needed, and on a slow first
+  // export the image kept its small thumbnail. A caller that passes this starts the
+  // script here: after the interface artwork, which it would otherwise slow down on a
+  // thin line, and beside the embedded images and the thumbnails.
+  try {
+    options.prepareJackets?.(charts);
+  } catch {
+    /* The resolver is asked for again when a cover needs it. */
   }
   const keys = ['fc', 'fc+', 'ap', 'ap+', 'fs', 'fs+', 'fdx', 'fdx+', 'sync'].map(
     (badge) => 'badge:' + badge,
@@ -120,9 +152,14 @@ async function jackets(
         }
       },
       embedded: false,
+      preferred: true,
     };
     if (options.jacketFallbackURL) {
-      queue.push({ ...preferred, resolve: () => options.jacketFallbackURL?.(chart) });
+      queue.push({
+        ...preferred,
+        preferred: false,
+        resolve: () => options.jacketFallbackURL?.(chart),
+      });
       upgrades.push(preferred);
     } else queue.push(preferred);
   }
@@ -153,6 +190,8 @@ async function jackets(
         window.clearTimeout(resolverTimer);
       }
       if (!source) return;
+      if (item.preferred === false) ordinary.set(item.key, source);
+      else if (item.preferred && ordinary.get(item.key) === source) plain.add(item.key);
       remaining = deadline - Date.now();
       if (remaining <= 0) {
         failed();
@@ -271,6 +310,10 @@ async function jackets(
     const failed = () => {
       if (!reported.has(item.key)) options.artworkFallback?.();
       reported.add(item.key);
+      if (item.preferred && !plain.has(item.key) && !missed.has(item.key)) {
+        missed.add(item.key);
+        options.jacketUpgradeFallback?.();
+      }
     };
     await loadAttempt(item, failed);
   }
@@ -318,6 +361,8 @@ export async function renderAchievement(
     input.playerRating.value >= 0
       ? input.playerRating.value
       : undefined;
-  const images = await jackets(document, [input.chart], options, '', profileRating);
+  // One cover spans almost half the width of this image, so it is worth a longer wait than the
+  // fifty small covers of a Best 50.
+  const images = await jackets(document, [input.chart], options, '', profileRating, 10000);
   return paintAfterglowAchievement(document, input, images, options);
 }
