@@ -5,35 +5,35 @@ For the fixed Access-protected Worker-only rehearsal, use
 
 ## Current production
 
-Since 6 December 2026 (04:52 UTC) production is Pages deployment
-`9c7ca136-e52f-4971-9ec4-bde6bbae4a0a`
-(<https://9c7ca136.maimai-party.pages.dev>), an interface release built from
-`main` at `1120d47110b35fbc82b49658217915e9a1f6d772`. The catalog is unchanged
-(`research-38c3efcc0fdf`). The rollback deployment is
-`d304f59d-75c2-4e44-90b3-8f8b7da32550`, the 24 November release from
-`84624211d1200320f8828b7141ca7afad6f85bd7`.
+Since 15 December 2026 (15:53 UTC) production is version
+`fd696cc2-6320-4fda-abba-d398a935daf8` of the Worker `maimai-party-site`, an
+interface release built from `main` at
+`ac5152a75b3fcd0f98d3e12d591336110c4ee2c7` (pull request 105: a score export asks
+for the larger cover art sooner and says so when it did not arrive). The catalog
+is unchanged (`research-38c3efcc0fdf`). The rollback version is
+`8990808b-bf0c-440e-86ff-b06b72481ba0`, the release of 01:06 UTC the same day from
+`f5575ec83e528a7979331f24951d28a9d9ac05ae` (pull requests 102 and 103).
 
-It is the first release published to both hosts. The same files are version
-`297c9b75-a5b9-4df3-bb6c-101db70556e1` of the Worker `maimai-party-site`,
-deployed at 100% after Pages was published. That Worker has no route and no
-`workers.dev` address, so Pages still answers `maimai.party`; the other Workers
-were not redeployed. Until the cutover every production release goes to both
-hosts in this order.
+The Worker answers `maimai.party` since 14 December 2026 (01:09 UTC), when the
+route `maimai.party/*` was added; until then Pages did. The same files are Pages
+deployment `9d0a2835-5d16-4c4d-8018-eaa4609a4abb`
+(<https://9d0a2835.maimai-party.pages.dev>), published two minutes before the
+Worker deploy. Pages is what would answer if the route were removed, so until
+the Pages project is retired every production release goes to both hosts, Pages
+first and then the Worker, and none goes to the Worker alone. The Pages rollback
+deployment is `e237d72b-1676-434d-8900-36a2479bdb10`. The other Workers were not
+redeployed.
 
-Three things are new in the published files: the analytics tag is part of the
-pages (the Pages project's own insertion was switched off before the release, and
-`/support` carries no tag), `_redirects` carries the 35 alias lines, and
-`_headers` adds `Access-Control-Allow-Origin: *` and `X-Robots-Tag: noindex` for
-the `pages.dev` address.
-
-The release was prepared, previewed (`76d7de91-fdc6-4805-8d0c-7864ad9f0097`),
-uploaded to the Worker as an inactive version and compared there, approved, and
-recorded with the release driver described below. The Worker version was
-checked against the release with a full sweep of 73,914 addresses and the
-2,893-case sample; its differences from the release, all effects of a version
-address outside the zone, were accepted by name
-([Comparing a host with a release](HOSTING_COMPARISON.md)). The release folder
-`interface-20261205` holds the full record: `deployment.json` (source, changes,
+The release was prepared, previewed (`61dc2551-1c00-4ba9-a5a2-c9dfbbf654d7`),
+uploaded to the Worker as an inactive version and compared there with a full
+sweep of 73,917 addresses and the 2,896-case sample; its differences from the
+release, all effects of a version address outside the zone, are the kinds
+accepted by name on 6 December ([Comparing a host with a
+release](HOSTING_COMPARISON.md)). After the deploy, old and new answers were
+mixed for about 24 seconds; once only new answers came, the same sample through
+`maimai.party` showed nothing unexplained, and the zone recorded no server error
+among visitors' requests in the first twelve minutes. The release folder
+`interface-20261215` holds the full record: `deployment.json` (source, changes,
 checks before and after publication, the approval and the upload command),
 `worker-version.json` and `worker-deployment.json`.
 `C:\Dev\maimai\WORKSPACE-RETENTION.md` lists that folder, its archive and what
