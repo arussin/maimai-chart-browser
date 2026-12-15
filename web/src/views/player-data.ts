@@ -301,6 +301,10 @@ export function createPlayerData(ports: PersonalPorts) {
               : 'JP';
     return { ...canonical, view_region: region };
   }
+  // The export resolver has larger covers for these regions only and answers with the
+  // ordinary thumbnail for the rest (domain/export-artwork.ts; a test keeps the two lists
+  // in step). A chart of another region never loads it.
+  const largerCoverRegions = ['JP', 'INTL'];
   const exporter = createScoreExporter({
     root,
     localization: i18n,
@@ -361,8 +365,9 @@ export function createPlayerData(ports: PersonalPorts) {
     jacketURL: async (chart) => {
       const canonical = exportArtworkChart(chart);
       if (!canonical) return;
-      const { resolveExportJacket } = await importExportArtwork();
-      const path = resolveExportJacket(exportArtwork!, canonical);
+      const path = largerCoverRegions.includes(canonical.view_region)
+        ? (await importExportArtwork()).resolveExportJacket(exportArtwork!, canonical)
+        : exportArtwork!.identity(canonical)?.thumbnail;
       return path ? ports.songPages.asset(path) : undefined;
     },
     jacketFallbackURL: (chart) => {
@@ -371,6 +376,16 @@ export function createPlayerData(ports: PersonalPorts) {
       const art = exportArtwork!,
         path = art.jacket(canonical);
       return art.accepted(path) ? ports.songPages.asset(path) : undefined;
+    },
+    // Asked for exactly when `jacketURL` above would ask. A failure here is found, and
+    // tried again, when a cover asks for the resolver.
+    prepareJackets: (charts) => {
+      if (
+        charts.some((chart) =>
+          largerCoverRegions.includes(exportArtworkChart(chart)?.view_region ?? ''),
+        )
+      )
+        void importExportArtwork().catch(() => {});
     },
   });
   const exportMenu = menuItem('player-export-menu', 'Export Best 50', () =>

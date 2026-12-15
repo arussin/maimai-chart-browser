@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import bundled from '../../src/maimai_intelligence/assets/export-artwork/manifest.json' with { type: 'json' };
 import { createArtworkModel } from '../src/domain/artwork.ts';
@@ -92,6 +93,27 @@ test('CN, PRIVATE and unknown regions never acquire a JP or INTL export override
     resolveExportJacket(createArtworkModel(input), { ...chart, view_region: 'CN' }, manifest()),
     regionalThumbnail,
   );
+});
+
+test('the page skips the resolver for exactly the regions the resolver has nothing for', () => {
+  // The page decides without loading the resolver, so it keeps its own copy of the list.
+  const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
+  assert.equal(
+    read('../src/domain/export-artwork.ts').split("!['JP', 'INTL'].includes(selection.region)")
+      .length,
+    2,
+  );
+  const page = read('../src/views/player-data.ts');
+  assert.equal(page.split("const largerCoverRegions = ['JP', 'INTL'];").length, 2);
+  assert.equal(page.split('largerCoverRegions.includes(').length, 3, 'Asked and prepared alike');
+  // And what it answers for the other regions is what the resolver would have answered.
+  const input = data(),
+    model = createArtworkModel(input);
+  for (const region of ['CN', 'PRIVATE'])
+    assert.equal(
+      model.identity({ ...chart, view_region: region })?.thumbnail,
+      resolveExportJacket(model, { ...chart, view_region: region }, manifest()),
+    );
 });
 
 test('a reviewed jacketless song needs its own exact canonical and regional binding', () => {

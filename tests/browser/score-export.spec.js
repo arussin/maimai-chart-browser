@@ -13,7 +13,7 @@ const translatedCN=(key,locale)=>locale==='en'?key:cnMessages[key][locale];
 const versionArtwork=JSON.parse(await readFile(new URL('../../src/maimai_intelligence/assets/version-artwork/manifest.json',import.meta.url),'utf8'));
 const isVersionLogo=url=>Object.values(versionArtwork.versions).some(path=>new URL(url).pathname.endsWith('/'+path));
 
-async function boot(page){
+async function boot(page,site='/lab/'){
   await page.addInitScript(()=>{
     localStorage.setItem('maimai-language-v1','en');
     localStorage.setItem('maimai-chart-sections-v1',JSON.stringify({chart:false,player:false}));
@@ -24,24 +24,25 @@ async function boot(page){
     window.exportCanvasLabels=[];
     HTMLCanvasElement.prototype.toBlob=function(...args){window.exportCanvasLabels.push(this.getAttribute('aria-label')||'');return encode.apply(this,args);};
   });
-  await page.goto('/lab/');
+  await page.goto(site);
   await expect.poll(()=>page.evaluate(()=>!!window.maimaiPersonal)).toBe(true);
   await page.evaluate(()=>maimaiPersonal.ready);
   await expect(page.locator('#catalog-count strong')).toHaveText('6');
 }
 
-async function fixture(page,{version=true,missingAchievement=false,zeroRating=false}={}){
-  return page.evaluate(async({version,missingAchievement,zeroRating,privateName})=>{
+async function fixture(page,{version=true,missingAchievement=false,zeroRating=false,account=null}={}){
+  return page.evaluate(async({version,missingAchievement,zeroRating,privateName,account})=>{
     const core=maimaiPlayerData,catalog=maimaiResearchCatalog,first=catalog.catalog[0];
-    const body={format:'maimai-player-data',schemaVersion:1,player:{key:'kamaitachi:maimaidx:private_export_sentinel',provider:'kamaitachi',game:'maimaidx',username:'PRIVATE_EXPORT_SENTINEL',displayName:privateName},charts:{},records:{},plays:{},snapshots:{},captures:{}};
-    const pbs={};
+    const body={format:'maimai-player-data',schemaVersion:1,player:account?{key:account.provider+':maimaidx:'+account.region+':'+encodeURIComponent(account.username),provider:account.provider,game:'maimaidx',username:account.username,displayName:privateName}:{key:'kamaitachi:maimaidx:private_export_sentinel',provider:'kamaitachi',game:'maimaidx',username:'PRIVATE_EXPORT_SENTINEL',displayName:privateName},charts:{},records:{},plays:{},snapshots:{},captures:{}};
+    // A file account's chart IDs carry its provider and region.
+    const pbs={},chartPrefix=account?account.provider+':'+account.region+':fictional-':'export-chart-';
     for(let i=0;i<52;i++){
-      const chartID='export-chart-'+i,displayVersion=i<36?'maimaiでらっくす PRiSM':'maimaiでらっくす PRiSM PLUS';
+      const chartID=chartPrefix+i,displayVersion=i<36?'maimaiでらっくす PRiSM':'maimaiでらっくす PRiSM PLUS';
       body.charts[chartID]={chartID,songID:'export-song-'+i,title:i===0?first.title:'Fictional song '+i,artist:i===0?first.artist:'Fictional artist',format:i===0?first.format:'DX',difficulty:i===0?first.difficulty:'MASTER',level:'14',constant:140,displayVersion,inGameID:null};
       const record={chartID,achievement:missingAchievement?null:1005000-i,grade:missingAchievement?'':'SSS+',rate:missingAchievement?null:zeroRating?0:315-i,lamp:i===0?'ALL PERFECT':'FULL COMBO',sync:i===0?'FSD+':'',constant:140,displayVersion,timeAchieved:null,dxScore:null,maxDxScore:null,maxCombo:500,fast:0,slow:0,miss:0,good:0,great:2,perfect:12,pcrit:480};
       const ref=await core.digest(record);body.records[ref]=record;pbs[chartID]=ref;
     }
-    const played={...body.records[pbs['export-chart-0']],achievement:970000,grade:'S',rate:280,lamp:'CLEAR',sync:'',timeAchieved:Date.UTC(2026,8,12,17),dxScore:2300,maxDxScore:2500,maxCombo:112,fast:4,slow:7,miss:2,good:3,great:10,perfect:23,pcrit:400};
+    const played={...body.records[pbs[chartPrefix+'0']],achievement:970000,grade:'S',rate:280,lamp:'CLEAR',sync:'',timeAchieved:Date.UTC(2026,8,12,17),dxScore:2300,maxDxScore:2500,maxCombo:112,fast:4,slow:7,miss:2,good:3,great:10,perfect:23,pcrit:400};
     const playedRef=await core.digest(played);body.records[playedRef]=played;body.plays['fictional-export-play']=playedRef;
     const snapshot={capturedAt:Date.UTC(2026,8,13),phase:'after',complete:true,versions:version?['maimaiでらっくす PRiSM PLUS']:[],pbs};
     const snapshotID=await core.digest(snapshot);body.snapshots[snapshotID]=snapshot;
@@ -49,10 +50,10 @@ async function fixture(page,{version=true,missingAchievement=false,zeroRating=fa
     body.captures[await core.digest(capture)]=capture;
     const data={...body,revision:await core.digest(body)};
     await core.validate(data);
-    maimaiPersonal.configure(catalog,{schema_version:'provider-mapping-1',charts:{'export-chart-0':{chart_id:first.chart_id,source_hash:first.source_hash}}});
+    maimaiPersonal.configure(catalog,{schema_version:'provider-mapping-1',charts:{[chartPrefix+'0']:{chart_id:first.chart_id,source_hash:first.source_hash}}});
     const url=new URL(location.href);url.searchParams.set('chart',first.chart_id);history.replaceState(null,'',url);dispatchEvent(new PopStateEvent('popstate'));
     return data;
-  },{version,missingAchievement,zeroRating,privateName});
+  },{version,missingAchievement,zeroRating,privateName,account});
 }
 
 async function importData(page,data){
@@ -116,14 +117,15 @@ async function generate(page){
   await page.evaluate(()=>{window.exportPaintText=[];window.exportCanvasLabels=[];});
   await page.locator('#player-export-generate').click();
   const download=page.locator('#player-export-download');
-  // Artwork may use its full 5s deadline. Allow another 5s for lazy modules,
-  // the 2000x5380 Best 50 canvas, PNG encoding and preview decoding on CI.
+  // Artwork may use its full deadline: 5s for a Best 50, 10s for an achievement image
+  // waiting for its one cover. Allow another 5s for lazy modules, the 2000x5380 Best 50
+  // canvas, PNG encoding and preview decoding on CI.
   // One shared bound still requires the real downloadable, decoded result.
   await expect.poll(async()=>({
     visible:await download.isVisible(),
     blob:/^blob:/.test(await download.getAttribute('href')||''),
     decoded:await page.locator('#player-export-preview').evaluate(img=>img.complete&&img.naturalWidth>0),
-  }),{timeout:10000,message:'Export must finish artwork, PNG encoding and preview preparation'}).toEqual({visible:true,blob:true,decoded:true});
+  }),{timeout:15000,message:'Export must finish artwork, PNG encoding and preview preparation'}).toEqual({visible:true,blob:true,decoded:true});
   return download;
 }
 
@@ -351,6 +353,134 @@ test('image artwork that failed to load is asked for again by the next image und
   // Artwork that loaded is kept: another image asks for nothing new.
   await generate(page);
   expect(asked).toEqual(['','?retry=1']);
+});
+
+const smallerCover='Image ready, but the cover art may not be at full size. Create the image again to try for a sharper cover.';
+const imageReady='Image ready. Download it or save the preview.';
+async function statusFits(page){
+  // The status line wraps; it must do so inside the dialog at any width.
+  expect(await page.locator('#player-export-status').evaluate(node=>{
+    const box=node.getBoundingClientRect(),outer=node.closest('dialog').getBoundingClientRect();
+    return {unclipped:node.scrollWidth<=node.clientWidth+1,inside:box.left>=outer.left-1&&box.right<=outer.right+1,page:document.documentElement.scrollWidth<=innerWidth+1};
+  })).toEqual({unclipped:true,inside:true,page:true});
+}
+
+for(const kind of ['achievement','best50'])test('the cover resolver waits for Generate; '+(kind==='achievement'?'an achievement image then asks for it while its thumbnail is still loading':'a Best 50 then asks for it only after its thumbnails, as before'),async({page})=>{
+  // The resolver was asked for last, after the thumbnails, and its download came out of the
+  // time its covers had. One large cover has ten seconds and starts it as soon as the
+  // interface artwork is in; fifty small ones keep their five seconds and their order.
+  // Opening the dialog still loads nothing. This site has a real thumbnail to wait for.
+  const events=[];let recording=false;
+  page.on('request',request=>{if(/\/export-artwork-[^/?]+\.js$/.test(new URL(request.url()).pathname))events.push('resolver asked');});
+  await page.route(/\/media\/[a-f0-9]{64}\.webp$/,async route=>{
+    if(!recording)return route.continue();
+    events.push('cover asked');
+    // Long enough to tell the two orders apart; short for the image with five seconds.
+    await new Promise(resolve=>setTimeout(resolve,kind==='achievement'?1500:400));
+    events.push('cover answered');
+    await route.continue();
+  });
+  await boot(page,'/artwork/');await importData(page,await fixture(page));
+  await page.locator(kind==='achievement'?'.player-export-achievement':'#player-export-best50').first().click();await expect(dialog(page)).toBeVisible();
+  expect(events).toEqual([]);
+  recording=true;
+  await generate(page);
+  expect(events.filter(event=>event==='resolver asked')).toHaveLength(1);
+  expect(events).toContain('cover answered');
+  if(kind==='achievement')expect(events.indexOf('resolver asked')).toBeLessThan(events.indexOf('cover answered'));
+  else expect(events.indexOf('resolver asked')).toBeGreaterThan(events.lastIndexOf('cover answered'));
+  await expect(page.locator('#player-export-status')).toHaveText(imageReady);
+});
+
+test('an account whose region has no larger covers never asks for the cover resolver',async({page})=>{
+  const asked=[];
+  await page.route(/\/export-artwork-[^/?]+\.js(\?[^/]*)?$/,route=>{
+    asked.push(new URL(route.request().url()).pathname);
+    return route.fulfill({status:404,contentType:'text/html',body:'<!doctype html><title>Not found</title>'});
+  });
+  await boot(page);await importData(page,await fixture(page,{account:{provider:'tachi',region:'private',username:'fictional@example.test'}}));
+  await page.locator('.player-export-achievement').first().click();await expect(dialog(page)).toBeVisible();
+  await generate(page);
+  // Nothing sharper exists for this account, so a missing resolver is nothing to report.
+  // (A clock that ran out before any cover was looked for still brings the line, anywhere.)
+  await expect(page.locator('#player-export-status')).toHaveText(imageReady);
+  expect(asked).toEqual([]);
+});
+
+test('an achievement image says so when the cover resolver did not load, a Best 50 does not, and the next image asks for it again',async({page})=>{
+  // This site has no covers at all, so no image here can show one. What it shows is the
+  // message following the resolver: while that script is missing nobody knows whether a
+  // larger cover exists, and once it has loaded and has nothing to offer the line is plain.
+  const asked=[];let answer='not-found';
+  await page.route(/\/export-artwork-[^/?]+\.js(\?[^/]*)?$/,route=>{
+    asked.push(new URL(route.request().url()).search);
+    if(answer==='not-found')return route.fulfill({status:404,contentType:'text/html',body:'<!doctype html><title>Not found</title>'});
+    return route.continue();
+  });
+  await boot(page);await importData(page,await fixture(page));
+  // Fifty small covers: a Best 50 keeps the plain message.
+  await page.locator('#player-export-best50').click();await expect(dialog(page)).toBeVisible();
+  await generate(page);
+  await expect(page.locator('#player-export-status')).toHaveText(imageReady);
+  await page.keyboard.press('Escape');
+  await page.locator('.player-export-achievement').first().click();await expect(dialog(page)).toBeVisible();
+  await generate(page);
+  await expect(page.locator('#player-export-status')).toHaveText(smallerCover);
+  for(const locale of ['en','zh-Hans','ko','ja','id']){
+    await page.evaluate(locale=>maimaiI18n.setLocale(locale),locale);
+    await expect(page.locator('#player-export-status')).toHaveText(locale==='en'?smallerCover:cnMessages[smallerCover][locale]);
+    for(const width of [320,280]){await page.setViewportSize({width,height:900});await statusFits(page);}
+  }
+  await page.evaluate(()=>maimaiI18n.setLocale('en'));
+  await page.setViewportSize({width:1280,height:900});
+  const before=asked.length;
+  answer='there';
+  await generate(page);
+  await expect(page.locator('#player-export-status')).toHaveText(imageReady);
+  expect(asked.length).toBeGreaterThan(before);
+  expect(asked.at(-1)).toMatch(/^\?retry=\d+$/);
+});
+
+test('an achievement image whose larger cover does not arrive paints its thumbnail and says so, and the next image paints the larger cover',async({page})=>{
+  // The site with a real thumbnail, four pixels square. The bundled cover list knows none
+  // of its songs, so a resolver written here offers one address for a larger cover, eight
+  // pixels square, and the test decides whether that address answers.
+  const larger='media/'+'e'.repeat(64)+'.webp';
+  const media=[];let there=false,image;
+  await page.addInitScript(()=>{
+    window.exportDrawnImages=[];
+    const draw=CanvasRenderingContext2D.prototype.drawImage;
+    CanvasRenderingContext2D.prototype.drawImage=function(image,...args){
+      if(image instanceof HTMLImageElement)window.exportDrawnImages.push(image.naturalWidth+'x'+image.naturalHeight);
+      return draw.call(this,image,...args);
+    };
+  });
+  await page.route(/\/export-artwork-[^/?]+\.js(\?[^/]*)?$/,route=>route.fulfill({contentType:'text/javascript',body:'export function resolveExportJacket(){return '+JSON.stringify(larger)+';}'}));
+  await page.route(/\/media\/[a-f0-9]{64}\.webp$/,route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(!path.endsWith('/'+larger))return media.push('thumbnail'),route.continue();
+    media.push(there?'larger':'larger missing');
+    return there?route.fulfill({contentType:'image/png',body:image}):route.fulfill({status:404,contentType:'text/html',body:'<!doctype html><title>Not found</title>'});
+  });
+  await boot(page,'/artwork/');await importData(page,await fixture(page));
+  image=Buffer.from(await page.evaluate(()=>{
+    const canvas=document.createElement('canvas');canvas.width=canvas.height=8;
+    canvas.getContext('2d').fillRect(0,0,8,8);
+    return canvas.toDataURL('image/png').split(',')[1];
+  }),'base64');
+  await page.locator('.player-export-achievement').first().click();await expect(dialog(page)).toBeVisible();
+  media.length=0;await page.evaluate(()=>{exportDrawnImages.length=0;});
+  await generate(page);
+  expect(media.filter(kind=>kind!=='thumbnail')).toEqual(['larger missing']);
+  let drawn=await page.evaluate(()=>exportDrawnImages);
+  expect(drawn).toContain('4x4');expect(drawn).not.toContain('8x8');
+  await expect(page.locator('#player-export-status')).toHaveText(smallerCover);
+  there=true;media.length=0;await page.evaluate(()=>{exportDrawnImages.length=0;});
+  await generate(page);
+  expect(media.filter(kind=>kind!=='thumbnail')).toEqual(['larger']);
+  drawn=await page.evaluate(()=>exportDrawnImages);
+  expect(drawn).toContain('8x8');expect(drawn).not.toContain('4x4');
+  await expect(page.locator('#player-export-status')).toHaveText(imageReady);
 });
 
 test('an import without version evidence requires a choice and changing version discards the previous preview',async({page})=>{

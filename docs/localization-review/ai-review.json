@@ -54,7 +54,7 @@
     "README.id.md": "f95b7c38bbcec394c785fa97ae4f6168eb9bb01b8516ffa6d194138a6a8e4708",
     "src/maimai_intelligence/assets/import-help/README.id.md": "1ac687ef1fa2c47dae65a38b03888fbf9ca7e19ac349d897520b54b71102d754",
     "src/maimai_intelligence/assets/locales/bpm-filter.json": "de56afac29a72d7fcd7b55e74215fab9a34bb5ae16300984f692846866b71034",
-    "src/maimai_intelligence/assets/locales/score-export.json": "809afff2d3022fde956718923e64050497cd749fe0efda20c2ab927caa8e4c9f",
+    "src/maimai_intelligence/assets/locales/score-export.json": "7db7d3299f22b2f258dc974a745c06d2f9f02e32c2f37067e2ec7de1e00f1a3e",
     "src/maimai_intelligence/assets/locales/player-connections.json": "3251d1535f8f9416aeea220042950e02c9feb0637182ee591e83e99aaa7edfb5",
     "src/maimai_intelligence/assets/locales/player-file-imports.json": "bdeaed703505e64eb5e871a019af0fc946b11d4263573c6f83ca7b568e667c01",
     "src/maimai_intelligence/assets/support-footer.html": "90258419b15f9281e37a82478da07a53f20e3d58c24cbbe697af3c94f48b94c8",
@@ -422,6 +422,13 @@
       "date": "2026-11-24",
       "record": "docs/localization-review/import-chooser-support-20261123.json",
       "scope": "Grouped single-screen import chooser, actionable errors and prompt dismissal in all five languages. Superseded intent and support wording removed; live support text restored."
+    },
+    {
+      "date": "2026-12-14",
+      "reviewer": "Claude",
+      "method": "AI contextual translation review with an independent second reading; not native-speaker certification.",
+      "record": "docs/localization-review/score-export-cover-20261214.json",
+      "scope": "One new status line for the achievement image, shown when its larger cover did not arrive, in English, Simplified Chinese, Korean, Japanese and Indonesian. No existing wording or translation changed."
     }
   ],
   "song_discovery_review": {

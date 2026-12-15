@@ -2,12 +2,12 @@
   "version": 1,
   "tool": "esbuild-0.28.2",
   "entries": {
-    "hosted": "browser/browser-entry-B3SNPKCM.js",
-    "offline": "browser/browser-offline-SCRWIZ2V.js"
+    "hosted": "browser/browser-entry-IEXEJTFK.js",
+    "offline": "browser/browser-offline-YRYG6MGC.js"
   },
   "assets": {
-    "browser/browser-entry-B3SNPKCM.js": {
-      "sha256": "f0eea196cdfa29d7516ab6eea8092445767b5ffccca4f0b24071c4f4db304419",
+    "browser/browser-entry-IEXEJTFK.js": {
+      "sha256": "a0001db851dec8494871658421cc78bec2d1c5d1355da7686aba4e770c7ce121",
       "bytes": 25348
     },
     "browser/import-provider-XUKXAVNQ.js": {
@@ -26,17 +26,17 @@
       "sha256": "067738c39f4e09f707b43c2028d873a12f3dc814b02fd3d85fe09c266d102f56",
       "bytes": 388361
     },
-    "browser/score-export-canvas-QRC6YRKW.js": {
-      "sha256": "9713e296455fd05601493e43fc30a23178813346c31beea9f5a169536c602162",
-      "bytes": 17517
+    "browser/score-export-canvas-DPAJTA2R.js": {
+      "sha256": "61ad1c8c988175e571724bb052f3b053fc72303aca6df99d77ace53f6e56ed42",
+      "bytes": 17802
     },
     "browser/export-artwork-7N3HWYBT.js": {
       "sha256": "6a6ec07e821ee244762870c520eef986d899e15090b66369423ac8f0e0867404",
       "bytes": 1133568
     },
-    "browser/application-RYQPOA7A.js": {
-      "sha256": "7dcdecb0107b881a0c70500ef5e87e992b29402f035c28db35618bbbea2b168d",
-      "bytes": 598796
+    "browser/application-JQRSLOVT.js": {
+      "sha256": "68c823b858ebab61e3282bae9eb3affcfb94247eabf2c44e19ee1a65cbbd9bf8",
+      "bytes": 599135
     },
     "browser/chunk-CLAI2OKG.js": {
       "sha256": "109050a668b5dcba2a9240c35b7b5e386f4849a911e1a2dd859736bf7da3760a",
@@ -58,9 +58,9 @@
       "sha256": "ff9e0dca4365b7b1581e7275f3c6dbcf1474ffb874d81a3375ecf7a835dbaa6f",
       "bytes": 106
     },
-    "browser/browser-offline-SCRWIZ2V.js": {
-      "sha256": "8a87c007ee33416f03bee9dcc533aeae459142d73a6d1fd51a1d298f15bb2917",
-      "bytes": 3153922
+    "browser/browser-offline-YRYG6MGC.js": {
+      "sha256": "3597821020e9bcea40aa7b384e9211c450889cc758a679e30abaf611355e4690",
+      "bytes": 3154536
     },
     "browser/recovery-pagination-c898b2432a221525.js": {
       "sha256": "c898b2432a221525bd523d99a8666f562002886ac907d715f3d1687e07c366b6",
@@ -87,7 +87,7 @@
     "lab-loader.js"
   ],
   "preloads": [
-    "browser/application-RYQPOA7A.js",
+    "browser/application-JQRSLOVT.js",
     "browser/chunk-CLAI2OKG.js",
     "browser/chunk-EAJOSQOB.js",
     "browser/chunk-G73ELE5B.js",
