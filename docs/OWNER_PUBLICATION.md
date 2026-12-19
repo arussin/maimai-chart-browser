@@ -5,37 +5,42 @@ For the fixed Access-protected Worker-only rehearsal, use
 
 ## Current production
 
-Since 15 December 2026 (15:53 UTC) production is version
-`fd696cc2-6320-4fda-abba-d398a935daf8` of the Worker `maimai-party-site`, an
-interface release built from `main` at
-`ac5152a75b3fcd0f98d3e12d591336110c4ee2c7` (pull request 105: a score export asks
-for the larger cover art sooner and says so when it did not arrive). The catalog
-is unchanged (`research-38c3efcc0fdf`). The rollback version is
-`8990808b-bf0c-440e-86ff-b06b72481ba0`, the release of 01:06 UTC the same day from
-`f5575ec83e528a7979331f24951d28a9d9ac05ae` (pull requests 102 and 103).
+Since 19 December 2026 (19:17 UTC) production is version
+`ea68ba7d-de22-4612-a125-bb069ac0f39d` of the Worker `maimai-party-site`, a
+catalog release built from `main` at
+`fd7615f9116f6949e0c3c99167a0f8fbffa697c9`. It adds the 16 songs (64 charts)
+SEGA listed between 27 November and 10 December; no chart was removed and one
+changed. The catalog is `research-96f65527e4fb` (1,722 songs, 7,368 charts). The
+rollback version is `fd696cc2-6320-4fda-abba-d398a935daf8`, the interface release
+of 15 December (15:53 UTC) from `ac5152a75b3fcd0f98d3e12d591336110c4ee2c7` (pull
+request 105), with catalog `research-38c3efcc0fdf`.
 
 The Worker answers `maimai.party` since 14 December 2026 (01:09 UTC), when the
 route `maimai.party/*` was added; until then Pages did. The same files are Pages
-deployment `9d0a2835-5d16-4c4d-8018-eaa4609a4abb`
-(<https://9d0a2835.maimai-party.pages.dev>), published two minutes before the
+deployment `874e78a8-8e41-413a-b81f-74e30ce5cb64`
+(<https://874e78a8.maimai-party.pages.dev>), published three minutes before the
 Worker deploy. Pages is what would answer if the route were removed, so until
 the Pages project is retired every production release goes to both hosts, Pages
 first and then the Worker, and none goes to the Worker alone. The Pages rollback
-deployment is `e237d72b-1676-434d-8900-36a2479bdb10`. The other Workers were not
-redeployed.
+deployment is `9d0a2835-5d16-4c4d-8018-eaa4609a4abb`. The other Workers were not
+redeployed by this release.
 
-The release was prepared, previewed (`61dc2551-1c00-4ba9-a5a2-c9dfbbf654d7`),
+This was the first catalog release made with the release driver, and the first
+under Adam's standing approval of 19 December 2026 for catalog updates (see
+[the catalog workflow](CATALOG_UPDATES.md)): Claude applied it after the checks
+and emailed him the summary; he had not seen this release's checks beforehand.
+The release was prepared, previewed (`d7c3b773-1c56-4b77-9f19-4bf4006fc3c4`),
 uploaded to the Worker as an inactive version and compared there with a full
-sweep of 73,917 addresses and the 2,896-case sample; its differences from the
+sweep of 76,793 addresses and the 2,924-case sample; its differences from the
 release, all effects of a version address outside the zone, are the kinds
 accepted by name on 6 December ([Comparing a host with a
 release](HOSTING_COMPARISON.md)). After the deploy, old and new answers were
-mixed for about 24 seconds; once only new answers came, the same sample through
+mixed for about 18 seconds; once only new answers came, the same sample through
 `maimai.party` showed nothing unexplained, and the zone recorded no server error
-among visitors' requests in the first twelve minutes. The release folder
-`interface-20261215` holds the full record: `deployment.json` (source, changes,
-checks before and after publication, the approval and the upload command),
-`worker-version.json` and `worker-deployment.json`.
+among visitors' requests in the first twenty minutes. The release folder
+`catalog-20261219` holds the full record: `deployment.json` (source, changes,
+the catalog run, checks before and after publication, the approval and the
+upload command), `worker-version.json` and `worker-deployment.json`.
 `C:\Dev\maimai\WORKSPACE-RETENTION.md` lists that folder, its archive and what
 the next release is built on. Update this section after each production
 release; the driver's `status` names it as the last step.
