@@ -58,9 +58,20 @@ New official inventory admissions and primary corpus pin changes still follow
 [the accepted inventory workflow](REGISTRY_IMPLEMENTATION.md#owner-preparation).
 
 `python -m scripts.update_catalog` is the owner-run candidate preparation
-workflow. It has no schedule, public endpoint, GitHub deployment workflow or
-automatic trigger. Contributions continue through ordinary pull requests; only
+workflow. It has no public endpoint, GitHub deployment workflow or hosted
+trigger. Contributions continue through ordinary pull requests; only
 arussin's authenticated owner environment can publish the official site.
+
+Since 19 December 2026 a weekly task in that owner environment (Claude, on
+Adam's PC, Saturdays) runs this workflow when the official song list is ahead of
+the site. Adam's standing approval of that day covers a catalog release of new
+official songs to both hosts when every check of the procedure passes, with a
+summary email to him after a publication or a failed attempt. It does not cover
+interface releases, a possible match between a new song and an existing one
+(still decided by a person), a refusal by the release tools, a check showing
+anything beyond the accepted kinds, or a rollback: the task stops and tells him.
+The approval record of each such release quotes his words, says that he had not
+seen that release's checks, and what they showed.
 
 Run from the repository with the package installed (or `PYTHONPATH=src;.` on
 Windows). Source preparation also needs Pillow for existing artwork conversion.
@@ -135,7 +146,8 @@ the new source's metadata coverage. Source code must pass the repository's
 required checks and be merged to `main` before publication.
 
 Use the driver procedure in [Owner publication](OWNER_PUBLICATION.md): prepare,
-check the uploaded version (and Pages preview in both-hosts), record Adam's approval,
+check the uploaded version (and Pages preview in both-hosts), record Adam's approval
+(his own for that release, or the standing approval above for a catalog update),
 deploy, check the live host, then retain. Both-hosts publishes Pages first and then
 the Worker. Worker-only requires an observed Free zone and publishes only the Worker.
 
