@@ -85,7 +85,11 @@ export function renderBadge(snapshot, state, assets) {
   const footerWidth = width(footer, 24, a);
   return '<svg xmlns="http://www.w3.org/2000/svg" width="854" height="188" viewBox="20 155 2135 470" role="img" aria-labelledby="title description">' +
     '<title id="title">' + xml(title) + '</title><desc id="description">' + xml(details) + '</desc>' +
-    '<rect x="20" y="155" width="2135" height="470" rx="28" fill="#fff"/>' +
-    '<image x="0" y="0" width="2172" height="724" href="data:image/png;base64,' + assets.artwork + '"/>' +
+    '<mask id="card"><rect x="20" y="155" width="2135" height="470" rx="28" fill="#fff"/></mask>' +
+    // artwork/card.jpg is the template's visible region on white (ARTWORK.md). One mask rounds the white
+    // card and the picture together, so the card's edge is drawn once, as it was before. A clip-path is
+    // not equivalent: Chrome applies it to each shape in turn, which doubles the corners' soft edge.
+    '<g mask="url(#card)"><rect x="20" y="155" width="2135" height="470" fill="#fff"/>' +
+    '<image x="20" y="155" width="2135" height="470" href="data:image/jpeg;base64,' + assets.artwork + '"/></g>' +
     main + rows + lettering(footer, Math.max(100, (2172 - footerWidth) / 2), 610, 24, '#64748b', a, 1980) + '</svg>';
 }

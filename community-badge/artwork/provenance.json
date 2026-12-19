@@ -257,5 +257,28 @@
     "version": "5.3.0",
     "license": "SIL Open Font License 1.1",
     "sourceSha256": "0ca02785f0bf8aaabada9adc9b4e2bb4952e1c641fea02d12f34608ca89fe904"
+  },
+  "artwork": {
+    "source": "template.png",
+    "sourceSha256": "f6a16b94793da4389b6af63a8ec98f8297ce944b9c922d4bd9e3ef1bc5fddca8",
+    "derived": "card.jpg",
+    "derivedSha256": "8891080d840d1dc75d0ba6ab639c39cc6e9fd1b7f1fb6cb618fbd1d4e27ca6b6",
+    "region": {
+      "left": 20,
+      "top": 155,
+      "width": 2135,
+      "height": 470
+    },
+    "card": {
+      "radius": 28,
+      "fill": "#ffffff"
+    },
+    "encoding": {
+      "format": "jpeg",
+      "quality": 88,
+      "chromaSubsampling": "4:4:4",
+      "mozjpeg": true
+    },
+    "tool": "tools/derive-artwork.mjs with sharp 0.34.5 (libvips 8.17.3, mozjpeg)"
   }
 }
