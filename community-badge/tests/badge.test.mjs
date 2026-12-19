@@ -328,15 +328,17 @@ test('embedded artwork is the recorded cut of the approved template and exactly 
   const card=await readFile(new URL('../artwork/'+spec.derived,import.meta.url));
   assert.equal(sha256(card),spec.derivedSha256);
   assert.ok(Buffer.from(assets.artwork,'base64').equals(card),'assets.mjs must embed artwork/'+spec.derived);
-  // Read the JPEG's size from its frame header (SOF0 to SOF2), skipping the segments before it. The
-  // recorded picture has no metadata segment (one could turn it) and no colour subsampling.
+  // Walk the JPEG's segments up to the picture data, reading its size from the frame header (SOF0 to
+  // SOF2). The recorded picture has no metadata or comment segment (one could turn it) and no colour
+  // subsampling.
   assert.equal(card.readUInt16BE(0),0xffd8);
   let at=2,size=null;
-  while(at<card.length&&size===null){
+  while(at<card.length&&card[at+1]!==0xda){
     assert.equal(card[at],0xff);
     const marker=card[at+1],length=card.readUInt16BE(at+2);
-    assert.ok(marker<0xe0||marker>0xef,'artwork/'+spec.derived+' must carry no metadata segment');
+    assert.ok((marker<0xe0||marker>0xef)&&marker!==0xfe,'artwork/'+spec.derived+' must carry no metadata segment');
     if(marker>=0xc0&&marker<=0xc2){
+      assert.equal(size,null);
       size=[card.readUInt16BE(at+7),card.readUInt16BE(at+5)];
       assert.equal(card[at+9],3);
       if(spec.encoding.chromaSubsampling==='4:4:4')for(let part=0;part<3;part++)assert.equal(card[at+11+3*part],0x11);
