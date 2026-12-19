@@ -83,6 +83,43 @@ Owner checklist (no deployment or account changes are performed by these sources
 A separate owner-reviewed edge/WAF rate rule could reduce Worker invocation cost;
 none is provisioned here, and native limiting alone does not prevent that cost.
 
+## Crawlers and other identified automation (source only; owner deployment required)
+
+A crawler that runs the page's scripts posts to `/__usage` like a browser. On
+18 December 2026 one search crawler (`ExaSearchBot`) loaded more than a thousand
+song pages within minutes and multiplied that day's recorded page views several
+times over. The request limit did not help: the crawler came from many addresses,
+each far under 120 requests a minute.
+
+The collector therefore leaves out a client that names itself a crawler, monitor
+or test tool. `automation.ts` matches the request's `User-Agent` against
+`AUTOMATION_PATTERNS` in [traffic-policy.mjs](../community-badge/traffic-policy.mjs),
+the list the community badge and the Tidbyt traffic feed already apply in
+Cloudflare's analytics, with the same case-sensitive LIKE meaning. There is one
+list; do not copy it here. A change to it changes what the collector counts at
+its next deployment.
+
+- A match gets the same answer as an opt-out: empty `204`, no receipt. It returns
+  before the limiter, the body and D1, so nothing is read further or written, for
+  action and diagnostic batches alike. Protocol errors (wrong origin, method or
+  content type) are answered as before.
+- The name is only matched. It is never written to D1, logged, returned or sent
+  anywhere, and there is no new field in the usage schema. Names longer than 512
+  characters are matched on their first 512. A request without a name is counted.
+- The badge's two exact names (`node`, `undici`) are not applied: the owner canary
+  is a Node client and must still receive `X-Maimai-Usage-Receipt: stored`.
+- Staging is unaffected in practice: the bridge forwards no `User-Agent`.
+- This removes automation that says what it is. A crawler or test that presents
+  an ordinary browser name is still counted, and a browser whose name happens to
+  contain a listed word (a `CUBOT` phone, for one) is not. Counts remain actions,
+  not people.
+- Days before the deployment keep what they recorded, crawlers included. The
+  aggregates cannot be separated afterwards; treat 18 December 2026 as inflated.
+
+Deploying needs no binding, migration, route or browser change: only the collector
+bundle, with the retained production configuration, followed by the owner canary.
+An older collector simply counts crawlers again, so rollback is the saved version.
+
 ## Import and provider actions
 
 The maintained contract adds these finite counters. They describe explicit actions

@@ -64,7 +64,7 @@ opt-outs, blockers or dropped batches cannot be recovered or counted as zero.
 
 | Source | Meaning | Limits |
 |---|---|---|
-| Private usage aggregates | Received daily actions by finite page type, event and detail | No unique people, sessions, click sequences, selected filter values or search text; opt-outs and dropped batches are absent |
+| Private usage aggregates | Received daily actions by finite page type, event and detail | No unique people, sessions, click sequences, selected filter values or search text; opt-outs and dropped batches are absent; clients that name themselves crawlers are absent once the collector with `automation.ts` is deployed, and present before (18 December 2026 is inflated by one) |
 | Cloudflare HTTP visits | Cloudflare visit metric within the selected host/window | Repeat and automated traffic can contribute; not unique humans |
 | HTTP requests | All measured requests including assets | Not page views; many JSON/asset requests can serve one interaction |
 | RUM page loads | Browser beacon page loads | Different coverage from edge requests; blockers and opt-outs affect it |
@@ -74,7 +74,7 @@ Use the rolling 30-day period for traffic comparisons, retain sampling metadata,
 
 The three query templates in cloudflare-dashboard/ require an existing authorized account and a freshly supplied filter restricting the exact public hostname, requestSource=eyeball, and start/end timestamps. They contain no credentials or saved counts. Native RUM charts need their own dataset-specific host filter and must not reuse the HTTP filter shape.
 
-The community badge and Tidbyt traffic Worker share the identified-automation policy in [traffic-policy.mjs](../community-badge/traffic-policy.mjs). It excludes identifiable tests, monitors and crawlers using 50 user-agent patterns and two exact client names. Ordinary or unknown browser identities remain eligible, so the result is not a count of unique humans and cannot reliably remove tests that impersonate normal browsers.
+The community badge and Tidbyt traffic Worker share the identified-automation policy in [traffic-policy.mjs](../community-badge/traffic-policy.mjs). It excludes identifiable tests, monitors and crawlers using 50 user-agent patterns and two exact client names. Ordinary or unknown browser identities remain eligible, so the result is not a count of unique humans and cannot reliably remove tests that impersonate normal browsers. The private usage collector applies the same 50 patterns to the request's own client name, without the two exact names, and stores nothing about it; see [its README](../usage-worker/README.md#crawlers-and-other-identified-automation-source-only-owner-deployment-required).
 
 The badge's pending v6 source also shares the dashboard feed's
 [network policy](../community-badge/traffic-networks.mjs): `clientAsn_neq: "132203"`
