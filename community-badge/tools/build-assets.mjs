@@ -9,7 +9,7 @@ const runnerSnapshot = Boolean(child) && child !== '..' && !child.startsWith('..
 if (!/^C:[\\/]DevCache[\\/]/i.test(root) && !runnerSnapshot)
   throw new Error('Build only in a current-source DevCache or GitHub runner temporary snapshot');
 const assets = {
-  artwork: (await readFile(new URL('../artwork/template.png', import.meta.url))).toString('base64'),
+  artwork: (await readFile(new URL('../artwork/card.jpg', import.meta.url))).toString('base64'),
   flags: JSON.parse(await readFile(new URL('../artwork/flags.json', import.meta.url), 'utf8')),
   font: JSON.parse(await readFile(new URL('../artwork/lettering.json', import.meta.url), 'utf8')),
 };

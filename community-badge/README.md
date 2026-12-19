@@ -13,7 +13,7 @@ node tools/build-assets.mjs
 node --test tests/*.test.mjs
 ```
 
-The asset builder uses the committed template, flag images encoded in JSON, and font outlines. It generates ignored assets.mjs. CI builds these assets and runs fictional tests without credentials or deployment.
+The asset builder uses the committed card picture (artwork/card.jpg, derived from the approved template; see ARTWORK.md), flag images encoded in JSON, and font outlines. It generates ignored assets.mjs. CI builds these assets and runs fictional tests without credentials or deployment.
 
 ## Runtime and release
 
