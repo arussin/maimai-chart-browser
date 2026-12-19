@@ -273,6 +273,10 @@
       "radius": 28,
       "fill": "#ffffff"
     },
+    "pictureClip": {
+      "inset": 2,
+      "radius": 54
+    },
     "encoding": {
       "format": "jpeg",
       "quality": 88,

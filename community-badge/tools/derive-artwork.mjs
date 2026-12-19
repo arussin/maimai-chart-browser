@@ -2,13 +2,14 @@
 //
 // The badge shows only one region of the template, always over a white rounded card. This tool
 // cuts out that region, lays it on white and saves it as a JPEG. On the card that is the picture
-// the badge showed before; the file is a small fraction of the size, because the template's soft
-// glow no longer has to be stored as transparency. The SVG masks the picture to the card's
-// rounded corners, since a JPEG has none of its own.
+// the badge showed before. The template must be a lossless PNG because its soft glow is stored as
+// transparency; on the white card the picture needs none, so a JPEG can carry it in a small
+// fraction of the size. The SVG draws the white rounded card and clips the picture just inside it.
 //
 // Owner tool. It needs the sharp package (0.34.5 was used), which the badge and its tests do not,
-// so it is not part of the build or of CI. Run it from a disposable workspace that has sharp
-// installed, look at the result, then copy it to artwork/card.jpg and put the printed hash into
+// so it is not part of the build or of CI. Node looks for sharp beside this file, so run it in a
+// copy of community-badge inside a disposable workspace whose node_modules has sharp. Look at the
+// result, then copy it to artwork/card.jpg and put the printed hash into derivedSha256 in
 // artwork/provenance.json. The settings are read from that file's "artwork" entry.
 //
 //   node tools/derive-artwork.mjs <output.jpg>
@@ -23,7 +24,9 @@ const spec = JSON.parse(await readFile(new URL('provenance.json', artwork), 'utf
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 const template = await readFile(new URL(spec.source, artwork));
-if (sha256(template) !== spec.sourceSha256) throw new Error('artwork/' + spec.source + ' is not the recorded template');
+if (sha256(template) !== spec.sourceSha256)
+  throw new Error('artwork/' + spec.source + ' is not the recorded template (its sha256 is ' + sha256(template) +
+    '). For new artwork, put that in sourceSha256 first.');
 const { left, top, width, height } = spec.region;
 const region = await sharp(template).extract({ left, top, width, height }).png().toBuffer();
 const { format, ...encoding } = spec.encoding;
@@ -32,12 +35,16 @@ const derived = await sharp(region).flatten({ background: spec.card.fill }).jpeg
 await writeFile(output, derived);
 
 // How far the saved picture is from the template, as the badge shows each on a light and a dark page:
-// before, the template's region over the white card; after, the JPEG masked to the card.
+// before, the template's region over the white card; after, the JPEG clipped inside the white card.
 const card = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="' + width + '" height="' + height + '">' +
   '<rect width="' + width + '" height="' + height + '" rx="' + spec.card.radius + '" fill="' + spec.card.fill + '"/></svg>');
 const before = background => sharp(card).composite([{ input: region }]).flatten({ background }).removeAlpha().raw().toBuffer();
-const after = async background => sharp(await sharp(derived).ensureAlpha().composite([{ input: card, blend: 'dest-in' }]).png().toBuffer())
-  .flatten({ background }).removeAlpha().raw().toBuffer();
+const { inset, radius } = spec.pictureClip;
+const clip = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="' + width + '" height="' + height + '">' +
+  '<rect x="' + inset + '" y="' + inset + '" width="' + (width - 2 * inset) + '" height="' + (height - 2 * inset) +
+  '" rx="' + radius + '" fill="#fff"/></svg>');
+const picture = await sharp(derived).ensureAlpha().composite([{ input: clip, blend: 'dest-in' }]).png().toBuffer();
+const after = background => sharp(card).composite([{ input: picture }]).flatten({ background }).removeAlpha().raw().toBuffer();
 for (const [page, background] of [['light page', '#ffffff'], ['dark page', '#0d1117']]) {
   const a = await before(background), b = await after(background);
   let squares = 0, largest = 0, off = 0;

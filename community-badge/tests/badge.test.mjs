@@ -328,26 +328,37 @@ test('embedded artwork is the recorded cut of the approved template and exactly 
   const card=await readFile(new URL('../artwork/'+spec.derived,import.meta.url));
   assert.equal(sha256(card),spec.derivedSha256);
   assert.ok(Buffer.from(assets.artwork,'base64').equals(card),'assets.mjs must embed artwork/'+spec.derived);
-  // Read the JPEG's size from its frame header (SOF0 to SOF2), skipping the segments before it.
+  // Read the JPEG's size from its frame header (SOF0 to SOF2), skipping the segments before it. The
+  // recorded picture has no metadata segment (one could turn it) and no colour subsampling.
   assert.equal(card.readUInt16BE(0),0xffd8);
   let at=2,size=null;
   while(at<card.length&&size===null){
     assert.equal(card[at],0xff);
     const marker=card[at+1],length=card.readUInt16BE(at+2);
-    if(marker>=0xc0&&marker<=0xc2)size=[card.readUInt16BE(at+7),card.readUInt16BE(at+5)];
+    assert.ok(marker<0xe0||marker>0xef,'artwork/'+spec.derived+' must carry no metadata segment');
+    if(marker>=0xc0&&marker<=0xc2){
+      size=[card.readUInt16BE(at+7),card.readUInt16BE(at+5)];
+      assert.equal(card[at+9],3);
+      if(spec.encoding.chromaSubsampling==='4:4:4')for(let part=0;part<3;part++)assert.equal(card[at+11+3*part],0x11);
+    }
     at+=2+length;
   }
   assert.deepEqual(size,[spec.region.width,spec.region.height]);
   assert.ok(card.length<150000,'The embedded artwork has grown; derive it again rather than embedding the template');
   const {left,top,width,height}=spec.region,box='x="'+left+'" y="'+top+'" width="'+width+'" height="'+height+'"';
+  const {inset,radius}=spec.pictureClip;
+  assert.ok(inset>0&&radius>spec.card.radius,'the picture is clipped inside the card, with a wider corner');
   for(const [snapshot,state] of [[parseAnalytics(payload(),period),'fresh'],[parseAnalytics(payload(),period),'stale'],[null,'unavailable']]){
     const svg=renderBadge(snapshot,state,assets);
     assert.ok(svg.includes(' viewBox="'+[left,top,width,height].join(' ')+'" '));
-    // A JPEG has no transparency: one mask rounds the white card and the picture on it together.
-    assert.ok(svg.includes('<mask id="card"><rect '+box+' rx="'+spec.card.radius+'" fill="#fff"/></mask>'+
-      '<g mask="url(#card)"><rect '+box+' fill="#fff"/>'+
-      '<image '+box+' href="data:image/jpeg;base64,'+assets.artwork+'"/></g>'));
-    assert.equal((svg.match(/ id="/g)||[]).length,3,'title, description and the one mask');
+    // A JPEG has no transparency: the white rounded card forms the edge, and the picture is clipped inside it.
+    assert.ok(svg.includes('<clipPath id="card"><rect x="'+(left+inset)+'" y="'+(top+inset)+'" width="'+(width-2*inset)+
+      '" height="'+(height-2*inset)+'" rx="'+radius+'"/></clipPath>'+
+      '<rect '+box+' rx="'+spec.card.radius+'" fill="#fff"/>'+
+      '<image clip-path="url(#card)" '+box+' href="data:image/jpeg;base64,'+assets.artwork+'"/>'));
+    assert.equal((svg.match(/ id="/g)||[]).length,3,'title, description and the one clip path');
+    assert.equal((svg.match(/url\(#/g)||[]).length,1);
+    assert.doesNotMatch(svg,/<mask/);
     assert.ok(Buffer.byteLength(svg)<250000);
   }
 });
