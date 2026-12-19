@@ -1,6 +1,7 @@
 import {validateBatch} from '../web/src/usage-contract';
 import {validateDiagnosticBatch} from '../web/src/diagnostic-contract';
 import {clientNetwork} from './client-network';
+import {identifiedAutomation} from './automation';
 const headers={'Cache-Control':'no-store','Content-Type':'text/plain; charset=utf-8','X-Content-Type-Options':'nosniff'};
 const answer=(status:number,stored=false,extra:Record<string,string>={})=>new Response(null,{status,headers:{...headers,'X-Maimai-Usage-Schema':'1,2',...(stored?{'X-Maimai-Usage-Receipt':'stored'}:{}),...extra}});
 export function dayKey(now:Date):string{
@@ -25,6 +26,9 @@ return {
     if(request.method!=='POST')return answer(405);
     if(request.headers.get('Origin')!==origin||request.headers.get('Content-Type')!=='application/json')return answer(400);
     if(request.headers.get('Sec-GPC')==='1'||request.headers.get('DNT')==='1'||String(env.USAGE_ENABLED)!=='true')return answer(204);
+    // A crawler that runs the page's scripts is not a visitor. It gets the opt-out's empty
+    // answer before the limiter, the body or D1. Its name is matched here and never kept.
+    if(identifiedAutomation(request.headers.get('User-Agent')))return answer(204);
     if(requireLimiter){
       // Only the trusted edge header is used. The digest exists only in memory
       // and in the native limiter's transient counters, never D1, logs or HTTP.
