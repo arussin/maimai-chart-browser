@@ -40,7 +40,10 @@ function pickRecord(provider, record) {
   const fish = provider === 'diving-fish';
   const required = fish ? ['song_id','achievements','level_index','type'] : ['id','achievements','level_index','type'];
   if (required.some(k => !(k in record))) throw contract('contract_field');
-  if (typeof record.achievements !== 'number' || !Number.isFinite(record.achievements) || record.achievements < 0 || record.achievements > 101) throw contract('contract_value');
+  // LXNS stores a two-player BUDDY utage score as both sides added together,
+  // so those rows reach 202. Every other chart stops at 101.
+  const ceiling = !fish && record.type === 'utage' ? 202 : 101;
+  if (typeof record.achievements !== 'number' || !Number.isFinite(record.achievements) || record.achievements < 0 || record.achievements > ceiling) throw contract('contract_value');
   const keys = fish ? ['song_id','title','type','level','level_index','level_label','achievements','dxScore','ds','ra','fc','fs']
     : ['id','song_name','type','level','level_index','achievements','dx_score','dx_rating','rate','fc','fs','play_time','upload_time','last_played_time'];
   const result = {};

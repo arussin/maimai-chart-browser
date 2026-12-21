@@ -504,6 +504,21 @@ test('LXNS rejects missing or excessive scope and missing subject without replac
   }
 });
 
+test('LXNS two-player BUDDY utage scores above 101 are read, and nothing else may exceed 101', async () => {
+  const s = setup(), c = await s.connect('lxns');
+  const buddy = {...lxScore(),id:100018,type:'utage',level:'12?',level_index:0,achievements:201.5};
+  s.time += 30001; s.override = url => url === PROVIDERS.lxns.records ? json({success:true,code:200,data:[lxScore(),buddy,{...buddy,id:100019,achievements:202}]}) : null;
+  const read = await s.call('/lxns/read',{connectionID:c.connectionID});
+  assert.equal(read.status,200);
+  assert.deepEqual((await read.json()).data.data.map(r => r.achievements),[100.1234,201.5,202]);
+  for (const row of [{...buddy,achievements:202.0001},{...lxScore(),achievements:101.0001},{...lxScore(),type:'standard',achievements:201.5}]) {
+    s.time += 30001; s.override = url => url === PROVIDERS.lxns.records ? json({success:true,code:200,data:[row]}) : null;
+    const result = await s.call('/lxns/read',{connectionID:c.connectionID});
+    assert.equal(result.status,502);
+    assert.deepEqual(await result.json(),{error:'provider_contract_changed',diagnosticCode:'contract_value'});
+  }
+});
+
 test('LXNS full-score envelopes reject simplified records, malformed data and oversized responses', async () => {
   const s = setup(), c = await s.connect('lxns');
   const simple = lxScore(); delete simple.achievements;
