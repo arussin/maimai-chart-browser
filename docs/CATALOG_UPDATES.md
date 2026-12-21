@@ -69,9 +69,21 @@ official songs to both hosts when every check of the procedure passes, with a
 summary email to him after a publication or a failed attempt. It does not cover
 interface releases, a possible match between a new song and an existing one
 (still decided by a person), a refusal by the release tools, a check showing
-anything beyond the accepted kinds, or a rollback: the task stops and tells him.
-The approval record of each such release quotes his words, says that he had not
-seen that release's checks, and what they showed.
+anything beyond the accepted kinds, or a rollback other than the one below: the
+task stops and tells him. The approval record of each such release quotes his
+words, says that he had not seen that release's checks, and what they showed.
+
+On 20 December 2026 Adam added one rollback to that task: when the live checks
+taken after the Worker deploy and a settled watch fail, and fail again on one
+retake 60 seconds later, the task puts the Worker back to the version that
+deploy replaced, at 100%, through the Cloudflare API, checks that visitors are on
+the previous release again, and tells him at once. Pages then still holds the new
+release as the fallback; its rollback stays his, in the dashboard, and the route
+is not deleted meanwhile. A watch that never settled, a deploy that replaced an
+unexpected version and a visitor error rate on its own are not covered: the task
+changes nothing and tells him. As of that day the request had not been sent to
+the production Worker; the Worker rollbacks rehearsed earlier went through
+Wrangler (see "Rollback" in `OWNER_PUBLICATION.md`).
 
 Run from the repository with the package installed (or `PYTHONPATH=src;.` on
 Windows). Source preparation also needs Pillow for existing artwork conversion.
