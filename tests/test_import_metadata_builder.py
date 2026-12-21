@@ -19,14 +19,23 @@ def lxns_song(sid, title, artist):
 
 
 def fish_song(sid, title, artist):
-    return {"id": str(sid), "type": "SD", "title": title, "level": ["1"] * 4, "basic_info": {"artist": artist}}
+    return {
+        "id": str(sid),
+        "type": "SD",
+        "title": title,
+        "level": ["1"] * 4,
+        "basic_info": {"artist": artist},
+    }
 
 
 class ImportMetadataBuilderTests(unittest.TestCase):
     def test_removed_tracker_rows_are_kept_and_reviewed_artists_apply(self):
         previous = {
             "tables": {
-                "lxns": {"7:STD": ["Retired", "Someone", "", 15], "8:STD": ["Stale", "Old", "", 15]},
+                "lxns": {
+                    "7:STD": ["Retired", "Someone", "", 15],
+                    "8:STD": ["Stale", "Old", "", 15],
+                },
                 "diving-fish": {"7:STD": ["Retired", "Someone", "", 15]},
             }
         }

@@ -114,7 +114,9 @@ def build(
             if row and row[:2] == [entry["title"], entry["catalogArtist"]]:
                 continue
             if not row or row[:2] != [entry["title"], entry["trackerArtist"]]:
-                raise ValueError("Reviewed artist equivalent no longer applies: " + provider + " " + key)
+                raise ValueError(
+                    "Reviewed artist equivalent no longer applies: " + provider + " " + key
+                )
             row[1] = entry["catalogArtist"]
     return {"version": 1, "capturedOn": captured_on, "sources": provenance, "tables": tables}
 
@@ -128,7 +130,9 @@ if __name__ == "__main__":
         action="store_true",
         help="Explicitly omit file-provider supplements for a tracker-only build.",
     )
-    parser.add_argument("--captured-on", default="2026-10-11", help="Date the tracker lists were read.")
+    parser.add_argument(
+        "--captured-on", default="2026-10-11", help="Date the tracker lists were read."
+    )
     parser.add_argument(
         "--previous",
         type=Path,
