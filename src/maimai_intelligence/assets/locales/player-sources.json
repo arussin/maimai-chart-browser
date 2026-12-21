@@ -282,6 +282,18 @@
       "ja": "Maishiftレーティング {0}",
       "id": "Rating Maishift {0}"
     },
+    "Best 50 rating": {
+      "zh-Hans": "Best 50 Rating",
+      "ko": "Best 50 레이팅",
+      "ja": "Best 50 レーティング",
+      "id": "Rating Best 50"
+    },
+    "Best 50 rating {0}": {
+      "zh-Hans": "Best 50 Rating {0}",
+      "ko": "Best 50 레이팅 {0}",
+      "ja": "Best 50 レーティング {0}",
+      "id": "Rating Best 50 {0}"
+    },
     "{0} PBs": {
       "zh-Hans": "{0} 项个人最佳成绩",
       "ko": "개인 최고 기록 {0}개",

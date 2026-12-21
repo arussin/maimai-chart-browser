@@ -110,7 +110,7 @@ test('both providers retain exact Best 50 observations through portable encode/d
     assert.equal(pbs.get(provider + ':cn:1').rate, 999);
     assert.equal(decoded.records[snapshot.best50.old[0]].rate, 0);
     assert.deepEqual(clone(snapshot.best50.new), [refs[2]]);
-    assert.equal(core.offer(decoded).profile.rating, null);
+    assert.equal(core.offer(decoded).profile.rating, 200);
     assert.equal(core.offer(decoded).pbCount, 1);
     assert.equal(core.offer(decoded).playCount, 0);
   }

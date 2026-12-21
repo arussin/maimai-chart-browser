@@ -1,0 +1,126 @@
+{
+  "reviewedOn": "2026-12-21",
+  "note": "The same song credited with a different spelling by the mainland China trackers and by the catalog. Each pair was compared by title, format and all four charts on 21 December 2026. scripts/build_import_metadata.py applies an entry only while the tracker's row still reads exactly as written here.",
+  "songs": [
+    {
+      "title": "オトヒメモリー☆ウタゲーション",
+      "format": "STD",
+      "trackerArtist": "Junky",
+      "catalogArtist": "Junky feat. 乙姫(CV:浅川悠)",
+      "ids": {
+        "lxns": "617",
+        "diving-fish": "617"
+      }
+    },
+    {
+      "title": "-OutsideR:RequieM-",
+      "format": "STD",
+      "trackerArtist": "箱部なる(CV:M・A・O)",
+      "catalogArtist": "箱部 なる(CV:M・A・O)",
+      "ids": {
+        "lxns": "821",
+        "diving-fish": "821"
+      }
+    },
+    {
+      "title": "イロトリドリのメロディ",
+      "format": "STD",
+      "trackerArtist": "小仏凪(CV:佐倉薫)",
+      "catalogArtist": "小仏 凪(CV:佐倉 薫)",
+      "ids": {
+        "lxns": "822",
+        "diving-fish": "822"
+      }
+    },
+    {
+      "title": "奏者はただ背中と提琴で語るのみ",
+      "format": "STD",
+      "trackerArtist": "月鈴那知(CV:今村彩夏)",
+      "catalogArtist": "月鈴 那知(CV:今村 彩夏)",
+      "ids": {
+        "lxns": "823",
+        "diving-fish": "823"
+      }
+    },
+    {
+      "title": "セカイはまだ始まってすらいない",
+      "format": "DX",
+      "trackerArtist": "ピノキオピー / 初音ミク / ワンダーランズ×ショウタイム「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
+      "catalogArtist": "ピノキオピー / ワンダーランズ×ショウタイム × 初音ミク「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
+      "ids": {
+        "lxns": "1337",
+        "diving-fish": "11337"
+      }
+    },
+    {
+      "title": "アイドル新鋭隊",
+      "format": "DX",
+      "trackerArtist": "Mitchie M / 初音ミク / MORE MORE JUMP！「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
+      "catalogArtist": "Mitchie M / MORE MORE JUMP！ × 初音ミク「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
+      "ids": {
+        "lxns": "1371",
+        "diving-fish": "11371"
+      }
+    },
+    {
+      "title": "needLe",
+      "format": "DX",
+      "trackerArtist": "DECO*27 / 初音ミク / Leo/need「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
+      "catalogArtist": "DECO*27 / Leo/need × 初音ミク「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
+      "ids": {
+        "lxns": "1372",
+        "diving-fish": "11372"
+      }
+    },
+    {
+      "title": "RAD DOGS",
+      "format": "DX",
+      "trackerArtist": "八王子P / 初音ミク / Vivid BAD SQUAD「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
+      "catalogArtist": "八王子P / Vivid BAD SQUAD × 初音ミク「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
+      "ids": {
+        "lxns": "1665",
+        "diving-fish": "11665"
+      }
+    },
+    {
+      "title": "アイディスマイル",
+      "format": "DX",
+      "trackerArtist": "とあ / MEIKO / 25時、ナイトコードで。「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
+      "catalogArtist": "とあ / 25時、ナイトコードで。 × MEIKO「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
+      "ids": {
+        "lxns": "1666",
+        "diving-fish": "11666"
+      }
+    },
+    {
+      "title": "にっこり^^調査隊のテーマ",
+      "format": "DX",
+      "trackerArtist": "ワンダフル☆オポチュニティ！ / 初音ミク / ワンダーランズ×ショウタイム「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
+      "catalogArtist": "ワンダフル☆オポチュニティ！ / ワンダーランズ×ショウタイム × 初音ミク「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
+      "ids": {
+        "lxns": "1667",
+        "diving-fish": "11667"
+      }
+    },
+    {
+      "title": "劣等上等",
+      "format": "DX",
+      "trackerArtist": "Giga / 鏡音リン・レン / Vivid BAD SQUAD「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
+      "catalogArtist": "Giga / Vivid BAD SQUAD × 鏡音リン・レン「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
+      "ids": {
+        "lxns": "1197",
+        "diving-fish": "11197"
+      }
+    },
+    {
+      "title": "自傷無色",
+      "format": "DX",
+      "trackerArtist": "ササノマリイ / 初音ミク / 25時、ナイトコードで。「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
+      "catalogArtist": "ササノマリイ / 25時、ナイトコードで。 × 初音ミク「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
+      "ids": {
+        "lxns": "1218",
+        "diving-fish": "11218"
+      }
+    }
+  ]
+}

@@ -10,7 +10,14 @@ import json
 from pathlib import Path
 
 
-def build(inputs, *, include_file_providers=True):
+def build(
+    inputs,
+    *,
+    include_file_providers=True,
+    captured_on="2026-10-11",
+    previous=None,
+    equivalents=None,
+):
     tables = {"diving-fish": {}, "lxns": {}}
     if include_file_providers:
         tables.update({"dxrating": {}, "in-game-id": {}})
@@ -93,7 +100,23 @@ def build(inputs, *, include_file_providers=True):
                     sid = sheet.get("internalId")
                     if type(sid) is int and 0 < sid < 100000:
                         add("in-game-id", sid, *args)
-    return {"version": 1, "capturedOn": "2026-10-11", "sources": provenance, "tables": tables}
+    for provider in ("diving-fish", "lxns"):
+        # A tracker drops a song when the game deletes it, but players keep their
+        # scores on it. Rows that left the public list stay as last captured.
+        for key, row in ((previous or {}).get("tables", {}).get(provider, {})).items():
+            tables[provider].setdefault(key, row)
+    for entry in (equivalents or {}).get("songs", []):
+        # Reviewed spellings of one artist credit. The tracker's row must still read
+        # exactly as reviewed; a changed list fails here instead of joining by guess.
+        for provider, sid in entry["ids"].items():
+            key = str(sid) + ":" + entry["format"]
+            row = tables[provider].get(key)
+            if row and row[:2] == [entry["title"], entry["catalogArtist"]]:
+                continue
+            if not row or row[:2] != [entry["title"], entry["trackerArtist"]]:
+                raise ValueError("Reviewed artist equivalent no longer applies: " + provider + " " + key)
+            row[1] = entry["catalogArtist"]
+    return {"version": 1, "capturedOn": captured_on, "sources": provenance, "tables": tables}
 
 
 if __name__ == "__main__":
@@ -105,8 +128,29 @@ if __name__ == "__main__":
         action="store_true",
         help="Explicitly omit file-provider supplements for a tracker-only build.",
     )
+    parser.add_argument("--captured-on", default="2026-10-11", help="Date the tracker lists were read.")
+    parser.add_argument(
+        "--previous",
+        type=Path,
+        help="The snapshot being replaced; tracker rows missing from the new lists are kept.",
+    )
+    parser.add_argument(
+        "--equivalents",
+        type=Path,
+        help="Reviewed artist spellings (config/import-artist-equivalents.json).",
+    )
     args = parser.parse_args()
-    result = build(args.inputs, include_file_providers=not args.api_only)
+
+    def load(path):
+        return json.loads(path.read_text(encoding="utf-8")) if path else None
+
+    result = build(
+        args.inputs,
+        include_file_providers=not args.api_only,
+        captured_on=args.captured_on,
+        previous=load(args.previous),
+        equivalents=load(args.equivalents),
+    )
     args.output.write_text(
         json.dumps(result, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8"
     )

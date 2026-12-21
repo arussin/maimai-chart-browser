@@ -417,6 +417,14 @@ export function createPlayerDataCore(_ports: Record<string, never> = {}) {
             .reduce((a, b) => a + b, 0),
         0,
       );
+    // A tracker's own Best 50 carries each chart's rating, so their total is the
+    // profile rating. Nothing is reconstructed from Japan/international versions.
+    const best50 = snapshot?.best50;
+    if (best50)
+      rating = [...best50.old, ...best50.new].reduce(
+        (sum, ref) => sum + (d.records[ref]?.rate ?? 0),
+        0,
+      );
     return {
       rating,
       sessionCount: new Set(
