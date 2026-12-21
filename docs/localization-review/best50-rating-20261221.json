@@ -1,0 +1,41 @@
+{
+  "date": "2026-12-21",
+  "reviewer": "Claude",
+  "method": "AI contextual translation review: drafted by the primary agent from the catalogs' existing wording, then read independently by a second agent against player-sources.json, player.json, score-export.json and errors.json and LOCALIZATION_TERMINOLOGY.md. Not native-speaker certification.",
+  "locales": [
+    "en",
+    "zh-Hans",
+    "ko",
+    "ja",
+    "id"
+  ],
+  "entries": 2,
+  "scope": [
+    "Best 50 rating",
+    "Best 50 rating {0}"
+  ],
+  "context": "Caption under the rating badge of a player's profile card, and the badge's accessible label with the number. Shown only for a mainland China tracker import (Diving-Fish, LXNS) that carries the tracker's own Best 50; the number is the total of those fifty chart ratings. It takes the place of Maishift rating, Reconstructed rating or Rating unknown.",
+  "checks": [
+    "Each language writes Best 50 and rating as its catalog already does: the invalid Best 50 rating total error, Maishift rating, Reconstructed rating and Current imported rating were compared.",
+    "Japanese keeps the space after Best 50 that every existing Best 50 string has. The older Maishift rating caption has none; that difference was there before and is left alone.",
+    "Indonesian puts Rating first, as its other rating captions do.",
+    "The placeholder is kept in all four. No existing English wording or translation changed.",
+    "The terminology guide has no entry for rating or Best 50 in Simplified Chinese, Korean or Japanese, so those rest on existing catalog usage."
+  ],
+  "translations": {
+    "Best 50 rating": {
+      "zh-Hans": "Best 50 Rating",
+      "ko": "Best 50 레이팅",
+      "ja": "Best 50 レーティング",
+      "id": "Rating Best 50"
+    },
+    "Best 50 rating {0}": {
+      "zh-Hans": "Best 50 Rating {0}",
+      "ko": "Best 50 레이팅 {0}",
+      "ja": "Best 50 レーティング {0}",
+      "id": "Rating Best 50 {0}"
+    }
+  },
+  "result": "All eight approved by the second reading; no correction.",
+  "visual_validation": "Not checked rendered at narrow widths. The caption is shorter than or as long as the Reconstructed rating caption it replaces in every language."
+}

@@ -544,7 +544,10 @@ export function createPlayerData(ports: PersonalPorts) {
     if (offer.player.provider === 'maishift' && valid(reportedRating))
       return { value: reportedRating, source: 'maishift' };
     const reconstructed = offer.profile?.rating;
-    return valid(reconstructed) ? { value: reconstructed, source: 'reconstructed' } : null;
+    if (!valid(reconstructed)) return null;
+    // A China tracker profile's only rating is the total of the tracker's own Best 50.
+    const tracker = offer.player.key.startsWith(offer.player.provider + ':maimaidx:cn:');
+    return { value: reconstructed, source: tracker ? 'provider' : 'reconstructed' };
   }
   function profileCard(offer: PlayerOffer, reportedRating: number | null = null) {
     const card = make('div', undefined, 'player-profile'),
@@ -557,7 +560,9 @@ export function createPlayerData(ports: PersonalPorts) {
         ? 'Maishift rating'
         : rating == null
           ? 'Rating unknown'
-          : 'Reconstructed rating';
+          : profile?.source === 'provider'
+            ? 'Best 50 rating'
+            : 'Reconstructed rating';
     {
       const tiers: [number, string][] = [
           [0, 'white'],
@@ -588,7 +593,9 @@ export function createPlayerData(ports: PersonalPorts) {
           ? 'Rating unknown'
           : reported
             ? ports.localization.message('Maishift rating {0}', [String(rating)])
-            : 'Reconstructed rating ' + rating,
+            : profile?.source === 'provider'
+              ? ports.localization.message('Best 50 rating {0}', [String(rating)])
+              : 'Reconstructed rating ' + rating,
       );
       const digits = make('strong');
       digits.setAttribute('aria-hidden', 'true');

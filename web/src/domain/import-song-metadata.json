@@ -1,16 +1,16 @@
 {
   "version": 1,
-  "capturedOn": "2026-10-11",
+  "capturedOn": "2026-12-21",
   "sources": [
     {
       "source": "fish",
       "url": "https://www.diving-fish.com/api/maimaidxprober/music_data",
-      "sha256": "5998d1f9debdbf768f220dedc7c309a75ea933a196d624fa760933836ddd8241"
+      "sha256": "6da6e16f0fc1c2834366e8c7dfa7d642965a354353ae2d90b6d68bec22337218"
     },
     {
       "source": "lxns",
       "url": "https://maimai.lxns.net/api/v0/maimai/song/list",
-      "sha256": "502d86d123d296629bcd445e9161ca565588891f88af6f57e4f4e861aa748874"
+      "sha256": "db5151c6aa09a57c593224c1d9667ad00c6744c68d448b0dbcf96ef6d392dfdb"
     },
     {
       "source": "dxrating",
@@ -375,7 +375,7 @@
       "381:STD": ["B.B.K.K.B.K.K.", "nora2r", "其他游戏", 15],
       "382:STD": ["おこちゃま戦争", "ギガ/れをる", "niconico & VOCALOID", 15],
       "383:STD": [
-        "Link(CoF)",
+        "Link",
         "Circle of friends(天月-あまつき-・un:c・伊東歌詞太郎・コニー・はしやん)",
         "niconico & VOCALOID",
         15
@@ -595,7 +595,7 @@
       "612:STD": ["GO BACK 2 YOUR RAVE", "nora2r", "其他游戏", 15],
       "613:STD": ["天国と地獄 -言ノ葉リンネ-", "伊東歌詞太郎・ろん×れるりり", "舞萌", 15],
       "614:STD": ["夢花火", "豚乙女", "舞萌", 15],
-      "617:STD": ["オトヒメモリー☆ウタゲーション", "Junky", "舞萌", 15],
+      "617:STD": ["オトヒメモリー☆ウタゲーション", "Junky feat. 乙姫(CV:浅川悠)", "舞萌", 15],
       "618:STD": ["ラブチーノ", "Junky", "niconico & VOCALOID", 15],
       "621:STD": ["ARROW", "niki", "niconico & VOCALOID", 15],
       "622:STD": ["バッド・ダンス・ホール", "ぱなまん/カラスヤサボウ", "niconico & VOCALOID", 15],
@@ -806,9 +806,9 @@
       "818:STD": ["隠然", "豚乙女", "东方Project", 31],
       "819:STD": ["White Traveling Girl", "A-One", "东方Project", 15],
       "820:STD": ["FFT", "cybermiso", "舞萌", 31],
-      "821:STD": ["-OutsideR:RequieM-", "箱部なる(CV:M・A・O)", "音击&中二节奏", 15],
-      "822:STD": ["イロトリドリのメロディ", "小仏凪(CV:佐倉薫)", "音击&中二节奏", 15],
-      "823:STD": ["奏者はただ背中と提琴で語るのみ", "月鈴那知(CV:今村彩夏)", "音击&中二节奏", 15],
+      "821:STD": ["-OutsideR:RequieM-", "箱部 なる(CV:M・A・O)", "音击&中二节奏", 15],
+      "822:STD": ["イロトリドリのメロディ", "小仏 凪(CV:佐倉 薫)", "音击&中二节奏", 15],
+      "823:STD": ["奏者はただ背中と提琴で語るのみ", "月鈴 那知(CV:今村 彩夏)", "音击&中二节奏", 15],
       "825:STD": ["雷切-RAIKIRI-", "kanone", "舞萌", 31],
       "829:STD": ["敗北の少年", "kemu", "niconico & VOCALOID", 15],
       "830:STD": ["立ち入り禁止", "まふまふ", "niconico & VOCALOID", 31],
@@ -847,10 +847,17 @@
       "10145:DX": ["Starlight Disco", "loos feat. Meramipop", "舞萌", 15],
       "10146:DX": ["39", "sasakure.UK x DECO*27", "niconico & VOCALOID", 15],
       "10185:DX": ["＊ハロー、プラネット。", "sasakure.UK", "niconico & VOCALOID", 15],
+      "10187:DX": ["ローリンガール", "wowaka", "niconico & VOCALOID", 15],
       "10188:DX": ["天ノ弱", "164", "niconico & VOCALOID", 15],
       "10190:DX": ["モザイクロール", "DECO*27", "niconico & VOCALOID", 15],
       "10191:DX": ["脳漿炸裂ガール", "れるりり", "niconico & VOCALOID", 15],
       "10193:DX": ["セツナトリップ", "Last Note.", "niconico & VOCALOID", 15],
+      "10199:DX": [
+        "チルノのパーフェクトさんすう教室",
+        "ARM＋夕野ヨシミ(IOSYS)feat. miko",
+        "东方Project",
+        15
+      ],
       "10202:DX": ["Grip & Break down !!", "SOUND HOLIC feat. Nana Takahashi", "东方Project", 15],
       "10204:DX": ["ナイト・オブ・ナイツ", "ビートまりお(COOL＆CREATE)", "东方Project", 15],
       "10225:DX": ["sweet little sister", "Silver Forest", "东方Project", 15],
@@ -1161,12 +1168,6 @@
       "11193:DX": ["デリヘル呼んだら君が来た", "ナナホシ管弦楽団", "niconico & VOCALOID", 15],
       "11194:DX": ["ベノム", "かいりきベア feat.flower", "niconico & VOCALOID", 15],
       "11195:DX": ["マネマネサイコトロピック", "かいりきベア feat.GUMI", "niconico & VOCALOID", 15],
-      "11197:DX": [
-        "劣等上等",
-        "Giga / 鏡音リン・レン / Vivid BAD SQUAD「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
-        "niconico & VOCALOID",
-        15
-      ],
       "11198:DX": ["アスノヨゾラ哨戒班", "Orangestar feat.IA", "niconico & VOCALOID", 15],
       "11199:DX": ["悪戯センセーション", "森羅万象", "东方Project", 15],
       "11200:DX": ["Paranoia", "DiGiTAL WiNG feat. 花たん", "东方Project", 15],
@@ -1190,12 +1191,6 @@
         15
       ],
       "11216:DX": ["felys -final remix-", "onoken", "其他游戏", 15],
-      "11218:DX": [
-        "自傷無色",
-        "ササノマリイ / 初音ミク / 25時、ナイトコードで。「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
-        "niconico & VOCALOID",
-        15
-      ],
       "11219:DX": ["Prismatic", "CielArc", "东方Project", 15],
       "11221:DX": ["≠彡\"/了→", "水野健治", "舞萌", 15],
       "11222:DX": ["BREaK! BREaK! BREaK!", "HiTECH NINJA vs Cranky", "舞萌", 15],
@@ -1327,7 +1322,7 @@
       "11336:DX": ["ドラゴンエネルギー", "オーイシマサヨシ×加藤純一", "流行&动漫", 15],
       "11337:DX": [
         "セカイはまだ始まってすらいない",
-        "ピノキオピー / 初音ミク / ワンダーランズ×ショウタイム「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
+        "ピノキオピー / ワンダーランズ×ショウタイム × 初音ミク「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
         "niconico & VOCALOID",
         15
       ],
@@ -1375,13 +1370,13 @@
       ],
       "11371:DX": [
         "アイドル新鋭隊",
-        "Mitchie M / 初音ミク / MORE MORE JUMP！「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
+        "Mitchie M / MORE MORE JUMP！ × 初音ミク「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
         "niconico & VOCALOID",
         15
       ],
       "11372:DX": [
         "needLe",
-        "DECO*27 / 初音ミク / Leo/need「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
+        "DECO*27 / Leo/need × 初音ミク「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
         "niconico & VOCALOID",
         15
       ],
@@ -1781,19 +1776,19 @@
       "11664:DX": ["アルカンシエル", "Yamajet", "其他游戏", 15],
       "11665:DX": [
         "RAD DOGS",
-        "八王子P / 初音ミク / Vivid BAD SQUAD「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
+        "八王子P / Vivid BAD SQUAD × 初音ミク「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
         "niconico & VOCALOID",
         15
       ],
       "11666:DX": [
         "アイディスマイル",
-        "とあ / MEIKO / 25時、ナイトコードで。「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
+        "とあ / 25時、ナイトコードで。 × MEIKO「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
         "niconico & VOCALOID",
         15
       ],
       "11667:DX": [
         "にっこり^^調査隊のテーマ",
-        "ワンダフル☆オポチュニティ！ / 初音ミク / ワンダーランズ×ショウタイム「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
+        "ワンダフル☆オポチュニティ！ / ワンダーランズ×ショウタイム × 初音ミク「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
         "niconico & VOCALOID",
         15
       ],
@@ -2016,6 +2011,7 @@
       "11823:DX": ["Zitronectar", "Reku Mochizuki", "音击&中二节奏", 15],
       "11824:DX": ["なんかノイズにきこえる", "HaNaMiNa feat.Hana", "音击&中二节奏", 15],
       "11825:DX": ["JIGOKU STATION CENTRAL GATE", "鬱P feat.000", "音击&中二节奏", 15],
+      "11826:DX": ["Lover's Trick", "litmus*", "音击&中二节奏", 15],
       "11827:DX": ["サウンドプレイヤー", "tilt-six feat.バル", "音击&中二节奏", 15],
       "11828:DX": ["crazy (about you)", "kamome sano", "音击&中二节奏", 15],
       "11829:DX": ["Drivessover", "Taishi", "音击&中二节奏", 15],
@@ -2060,6 +2056,10 @@
       "11853:DX": ["Help me, ERINNNNNN!!", "ビートまりお", "东方Project", 15],
       "11854:DX": ["超最終鬼畜妹フランドール・S", "ビートまりお×まろん", "东方Project", 15],
       "11855:DX": ["Destined Marionette", "ビートまりお", "其他游戏", 15],
+      "11856:DX": ["MIRA", "Kanaria", "niconico & VOCALOID", 15],
+      "11857:DX": ["空回りライブラリ", "雪乃イト", "niconico & VOCALOID", 15],
+      "11858:DX": ["お呪い", "なきそ", "niconico & VOCALOID", 15],
+      "11859:DX": ["ありきたりな恋の歌", "GYARI", "niconico & VOCALOID", 15],
       "11860:DX": [
         "MYTH Re：LEASE",
         "打打だいず Vs. Tanchiky Vs. uma Vs. モリモリあつし",
@@ -2069,6 +2069,9 @@
       "11861:DX": ["∀", "ああああ", "其他游戏", 15],
       "11862:DX": ["㋰責任集合体", "マサラダ", "niconico & VOCALOID", 15],
       "11863:DX": ["三日月ステップ 2023", "r-906", "niconico & VOCALOID", 15],
+      "11864:DX": ["少女レイ", "みきとP", "niconico & VOCALOID", 15],
+      "11865:DX": ["少女A", "椎名もた", "niconico & VOCALOID", 15],
+      "11866:DX": ["帝国少女", "R Sound Design", "niconico & VOCALOID", 15],
       "11867:DX": ["うぇいびー", "三枝明那", "流行&动漫", 31],
       "11868:DX": ["RED", "三枝明那", "流行&动漫", 15],
       "11869:DX": ["ホラフキパペット", "七次元生徒会！", "流行&动漫", 15],
@@ -2076,12 +2079,59 @@
       "11871:DX": ["クーネル・エンゲイザー", "電ǂ鯨", "niconico & VOCALOID", 15],
       "11872:DX": ["ゼロトーキング", "はるまきごはん", "niconico & VOCALOID", 15],
       "11873:DX": ["抜錨", "ナナホシ管弦楽団", "niconico & VOCALOID", 15],
+      "11874:DX": ["NO ONE YES MAN", "MYUKKE.", "其他游戏", 15],
+      "11875:DX": ["Leave All Behind", "rider", "其他游戏", 15],
+      "11876:DX": [
+        "Retribution ～ Cycle of Redemption ～",
+        "Ardolf vs. Daily天利 (原曲： nm-y & Kry.exe)",
+        "其他游戏",
+        15
+      ],
+      "11877:DX": ["Luminescence", "米虾Fomiki & 初云CLoudie", "其他游戏", 15],
       "11878:DX": ["Pixel Galaxy", "Snail's House", "其他游戏", 15],
+      "11880:DX": ["CiRCLE CAMPAiGN", "サツキ feat.天音かなた", "舞萌", 15],
+      "11881:DX": ["Magical Paradox", "Mr.Asyu", "舞萌", 15],
+      "11882:DX": ["殿ッ！？ご乱心！？", "Shu feat. 天羽しろっぷ", "舞萌", 15],
+      "11899:DX": ["イーヴィルガール", "Fushi feat.吉乃", "音击&中二节奏", 15],
+      "11900:DX": ["Dazzle hop", "Sampling Masters MEGA", "音击&中二节奏", 15],
+      "11906:DX": [
+        "Unwelcome School",
+        "Mitsukiyo「ブルーアーカイブ -Blue Archive-」",
+        "其他游戏",
+        31
+      ],
+      "11907:DX": [
+        "彩りキャンバス",
+        "SUGAR RUSH「ブルーアーカイブ -Blue Archive-」",
+        "其他游戏",
+        15
+      ],
+      "11908:DX": ["死ぬな！", "こっちのけんと", "流行&动漫", 15],
+      "11909:DX": ["どんぐりGAME", "こっちのけんと", "流行&动漫", 15],
+      "11911:DX": ["Overdose", "なとり", "流行&动漫", 15],
+      "11912:DX": ["Bring it on", "ROF-MAO", "流行&动漫", 15],
+      "11916:DX": ["有頂天ドリーマーズ", "森羅万象", "东方Project", 15],
+      "11917:DX": ["Eureka", "sasakure.UK × ArmyTom (w/z Bitplane)", "其他游戏", 15],
+      "11918:DX": ["ニルヴの心臓", "TJ.hangneil + Atomic Sphere feat.Annabel", "其他游戏", 15],
       "11919:DX": ["エンジェル ドリーム", "「太鼓の達人」より", "其他游戏", 15],
       "11920:DX": ["Hurtling Boys", "さだきち「太鼓の達人」より", "其他游戏", 15],
       "11944:DX": ["Restricted Access", "Knighthood", "其他游戏", 15],
       "11945:DX": ["胡蝶乃舞", "Srav3R", "其他游戏", 15],
-      "11946:DX": ["零號車輛", "seatrus", "其他游戏", 15]
+      "11946:DX": ["零號車輛", "seatrus", "其他游戏", 15],
+      "11951:DX": ["サイエンス", "MIMI", "niconico & VOCALOID", 15],
+      "12025:DX": ["魔法仕掛けのファンタジア", "igel", "舞萌", 15],
+      "11197:DX": [
+        "劣等上等",
+        "Giga / Vivid BAD SQUAD × 鏡音リン・レン「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
+        "niconico & VOCALOID",
+        15
+      ],
+      "11218:DX": [
+        "自傷無色",
+        "ササノマリイ / 25時、ナイトコードで。 × 初音ミク「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
+        "niconico & VOCALOID",
+        15
+      ]
     },
     "lxns": {
       "8:STD": ["True Love Song", "Kai/クラシック「G線上のアリア」", "maimai", 15],
@@ -2246,6 +2296,7 @@
       "185:DX": ["＊ハロー、プラネット。", "sasakure.UK", "niconicoボーカロイド", 15],
       "186:STD": ["イアイア★ナイトオブデザイア", "samfree", "niconicoボーカロイド", 15],
       "187:STD": ["ローリンガール", "wowaka", "niconicoボーカロイド", 15],
+      "187:DX": ["ローリンガール", "wowaka", "niconicoボーカロイド", 15],
       "188:STD": ["天ノ弱", "164", "niconicoボーカロイド", 15],
       "188:DX": ["天ノ弱", "164", "niconicoボーカロイド", 15],
       "189:STD": ["弱虫モンブラン", "DECO*27", "niconicoボーカロイド", 15],
@@ -2258,6 +2309,12 @@
       "194:STD": ["放課後ストライド", "Last Note.", "niconicoボーカロイド", 15],
       "198:STD": ["カゲロウデイズ", "じん", "niconicoボーカロイド", 31],
       "199:STD": [
+        "チルノのパーフェクトさんすう教室",
+        "ARM＋夕野ヨシミ(IOSYS)feat. miko",
+        "東方Project",
+        15
+      ],
+      "199:DX": [
         "チルノのパーフェクトさんすう教室",
         "ARM＋夕野ヨシミ(IOSYS)feat. miko",
         "東方Project",
@@ -2802,7 +2859,7 @@
       "612:STD": ["GO BACK 2 YOUR RAVE", "nora2r", "ゲームバラエティ", 15],
       "613:STD": ["天国と地獄 -言ノ葉リンネ-", "伊東歌詞太郎・ろん×れるりり", "maimai", 15],
       "614:STD": ["夢花火", "豚乙女", "maimai", 15],
-      "617:STD": ["オトヒメモリー☆ウタゲーション", "Junky", "maimai", 15],
+      "617:STD": ["オトヒメモリー☆ウタゲーション", "Junky feat. 乙姫(CV:浅川悠)", "maimai", 15],
       "618:STD": ["ラブチーノ", "Junky", "niconicoボーカロイド", 15],
       "621:STD": ["ARROW", "niki", "niconicoボーカロイド", 15],
       "622:STD": ["バッド・ダンス・ホール", "ぱなまん/カラスヤサボウ", "niconicoボーカロイド", 15],
@@ -3026,11 +3083,11 @@
       "818:STD": ["隠然", "豚乙女", "東方Project", 31],
       "819:STD": ["White Traveling Girl", "A-One", "東方Project", 15],
       "820:STD": ["FFT", "cybermiso", "maimai", 31],
-      "821:STD": ["-OutsideR:RequieM-", "箱部なる(CV:M・A・O)", "オンゲキCHUNITHM", 15],
-      "822:STD": ["イロトリドリのメロディ", "小仏凪(CV:佐倉薫)", "オンゲキCHUNITHM", 15],
+      "821:STD": ["-OutsideR:RequieM-", "箱部 なる(CV:M・A・O)", "オンゲキCHUNITHM", 15],
+      "822:STD": ["イロトリドリのメロディ", "小仏 凪(CV:佐倉 薫)", "オンゲキCHUNITHM", 15],
       "823:STD": [
         "奏者はただ背中と提琴で語るのみ",
-        "月鈴那知(CV:今村彩夏)",
+        "月鈴 那知(CV:今村 彩夏)",
         "オンゲキCHUNITHM",
         15
       ],
@@ -3316,12 +3373,6 @@
       "1193:DX": ["デリヘル呼んだら君が来た", "ナナホシ管弦楽団", "niconicoボーカロイド", 15],
       "1194:DX": ["ベノム", "かいりきベア feat.flower", "niconicoボーカロイド", 15],
       "1195:DX": ["マネマネサイコトロピック", "かいりきベア feat.GUMI", "niconicoボーカロイド", 15],
-      "1197:DX": [
-        "劣等上等",
-        "Giga / 鏡音リン・レン / Vivid BAD SQUAD「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
-        "niconicoボーカロイド",
-        15
-      ],
       "1198:DX": ["アスノヨゾラ哨戒班", "Orangestar feat.IA", "niconicoボーカロイド", 15],
       "1199:DX": ["悪戯センセーション", "森羅万象", "東方Project", 15],
       "1200:DX": ["Paranoia", "DiGiTAL WiNG feat. 花たん", "東方Project", 15],
@@ -3350,12 +3401,6 @@
         15
       ],
       "1216:DX": ["felys -final remix-", "onoken", "ゲームバラエティ", 15],
-      "1218:DX": [
-        "自傷無色",
-        "ササノマリイ / 初音ミク / 25時、ナイトコードで。「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
-        "niconicoボーカロイド",
-        15
-      ],
       "1219:DX": ["Prismatic", "CielArc", "東方Project", 15],
       "1221:DX": ["≠彡\"/了→", "水野健治", "maimai", 15],
       "1222:DX": ["BREaK! BREaK! BREaK!", "HiTECH NINJA vs Cranky", "maimai", 15],
@@ -3489,7 +3534,7 @@
       "1336:DX": ["ドラゴンエネルギー", "オーイシマサヨシ×加藤純一", "POPSアニメ", 15],
       "1337:DX": [
         "セカイはまだ始まってすらいない",
-        "ピノキオピー / 初音ミク / ワンダーランズ×ショウタイム「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
+        "ピノキオピー / ワンダーランズ×ショウタイム × 初音ミク「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
         "niconicoボーカロイド",
         15
       ],
@@ -3537,13 +3582,13 @@
       ],
       "1371:DX": [
         "アイドル新鋭隊",
-        "Mitchie M / 初音ミク / MORE MORE JUMP！「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
+        "Mitchie M / MORE MORE JUMP！ × 初音ミク「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
         "niconicoボーカロイド",
         15
       ],
       "1372:DX": [
         "needLe",
-        "DECO*27 / 初音ミク / Leo/need「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
+        "DECO*27 / Leo/need × 初音ミク「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
         "niconicoボーカロイド",
         15
       ],
@@ -3937,7 +3982,6 @@
       "1636:DX": ["さくゆいたいそう", "さくゆい", "POPSアニメ", 15],
       "1637:DX": ["バグ", "かいりきベア", "niconicoボーカロイド", 31],
       "1638:DX": ["星界ちゃんと可不ちゃんのおつかい合騒曲", "南ノ南", "niconicoボーカロイド", 15],
-      "1639:DX": ["Burn My Soul", "She is Legend", "POPSアニメ", 15],
       "1640:DX": [
         "with U",
         "t+pazolite & Massive New Krew feat. リリィ(CV:青木志貴)",
@@ -3978,19 +4022,19 @@
       "1664:DX": ["アルカンシエル", "Yamajet", "ゲームバラエティ", 15],
       "1665:DX": [
         "RAD DOGS",
-        "八王子P / 初音ミク / Vivid BAD SQUAD「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
+        "八王子P / Vivid BAD SQUAD × 初音ミク「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
         "niconicoボーカロイド",
         15
       ],
       "1666:DX": [
         "アイディスマイル",
-        "とあ / MEIKO / 25時、ナイトコードで。「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
+        "とあ / 25時、ナイトコードで。 × MEIKO「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
         "niconicoボーカロイド",
         15
       ],
       "1667:DX": [
         "にっこり^^調査隊のテーマ",
-        "ワンダフル☆オポチュニティ！ / 初音ミク / ワンダーランズ×ショウタイム「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
+        "ワンダフル☆オポチュニティ！ / ワンダーランズ×ショウタイム × 初音ミク「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
         "niconicoボーカロイド",
         15
       ],
@@ -4225,6 +4269,7 @@
       "1823:DX": ["Zitronectar", "Reku Mochizuki", "オンゲキCHUNITHM", 15],
       "1824:DX": ["なんかノイズにきこえる", "HaNaMiNa feat.Hana", "オンゲキCHUNITHM", 15],
       "1825:DX": ["JIGOKU STATION CENTRAL GATE", "鬱P feat.000", "オンゲキCHUNITHM", 15],
+      "1826:DX": ["Lover's Trick", "litmus*", "オンゲキCHUNITHM", 15],
       "1827:DX": ["サウンドプレイヤー", "tilt-six feat.バル", "オンゲキCHUNITHM", 15],
       "1828:DX": ["crazy (about you)", "kamome sano", "オンゲキCHUNITHM", 15],
       "1829:DX": ["Drivessover", "Taishi", "オンゲキCHUNITHM", 15],
@@ -4269,6 +4314,10 @@
       "1853:DX": ["Help me, ERINNNNNN!!", "ビートまりお", "東方Project", 15],
       "1854:DX": ["超最終鬼畜妹フランドール・S", "ビートまりお×まろん", "東方Project", 15],
       "1855:DX": ["Destined Marionette", "ビートまりお", "ゲームバラエティ", 15],
+      "1856:DX": ["MIRA", "Kanaria", "niconicoボーカロイド", 15],
+      "1857:DX": ["空回りライブラリ", "雪乃イト", "niconicoボーカロイド", 15],
+      "1858:DX": ["お呪い", "なきそ", "niconicoボーカロイド", 15],
+      "1859:DX": ["ありきたりな恋の歌", "GYARI", "niconicoボーカロイド", 15],
       "1860:DX": [
         "MYTH Re：LEASE",
         "打打だいず Vs. Tanchiky Vs. uma Vs. モリモリあつし",
@@ -4278,6 +4327,9 @@
       "1861:DX": ["∀", "ああああ", "ゲームバラエティ", 15],
       "1862:DX": ["㋰責任集合体", "マサラダ", "niconicoボーカロイド", 15],
       "1863:DX": ["三日月ステップ 2023", "r-906", "niconicoボーカロイド", 15],
+      "1864:DX": ["少女レイ", "みきとP", "niconicoボーカロイド", 15],
+      "1865:DX": ["少女A", "椎名もた", "niconicoボーカロイド", 15],
+      "1866:DX": ["帝国少女", "R Sound Design", "niconicoボーカロイド", 15],
       "1867:DX": ["うぇいびー", "三枝明那", "POPSアニメ", 31],
       "1868:DX": ["RED", "三枝明那", "POPSアニメ", 15],
       "1869:DX": ["ホラフキパペット", "七次元生徒会！", "POPSアニメ", 15],
@@ -4285,12 +4337,67 @@
       "1871:DX": ["クーネル・エンゲイザー", "電ǂ鯨", "niconicoボーカロイド", 15],
       "1872:DX": ["ゼロトーキング", "はるまきごはん", "niconicoボーカロイド", 15],
       "1873:DX": ["抜錨", "ナナホシ管弦楽団", "niconicoボーカロイド", 15],
+      "1874:DX": ["NO ONE YES MAN", "MYUKKE.", "ゲームバラエティ", 15],
+      "1875:DX": ["Leave All Behind", "rider", "ゲームバラエティ", 15],
+      "1876:DX": [
+        "Retribution ～ Cycle of Redemption ～",
+        "Ardolf vs. Daily天利 (原曲： nm-y & Kry.exe)",
+        "ゲームバラエティ",
+        15
+      ],
+      "1877:DX": ["Luminescence", "米虾Fomiki & 初云CLoudie", "ゲームバラエティ", 15],
       "1878:DX": ["Pixel Galaxy", "Snail's House", "ゲームバラエティ", 15],
+      "1880:DX": ["CiRCLE CAMPAiGN", "サツキ feat.天音かなた", "maimai", 15],
+      "1881:DX": ["Magical Paradox", "Mr.Asyu", "maimai", 15],
+      "1882:DX": ["殿ッ！？ご乱心！？", "Shu feat. 天羽しろっぷ", "maimai", 15],
+      "1899:DX": ["イーヴィルガール", "Fushi feat.吉乃", "オンゲキCHUNITHM", 15],
+      "1900:DX": ["Dazzle hop", "Sampling Masters MEGA", "オンゲキCHUNITHM", 15],
+      "1906:DX": [
+        "Unwelcome School",
+        "Mitsukiyo「ブルーアーカイブ -Blue Archive-」",
+        "ゲームバラエティ",
+        31
+      ],
+      "1907:DX": [
+        "彩りキャンバス",
+        "SUGAR RUSH「ブルーアーカイブ -Blue Archive-」",
+        "ゲームバラエティ",
+        15
+      ],
+      "1908:DX": ["死ぬな！", "こっちのけんと", "POPSアニメ", 15],
+      "1909:DX": ["どんぐりGAME", "こっちのけんと", "POPSアニメ", 15],
+      "1911:DX": ["Overdose", "なとり", "POPSアニメ", 15],
+      "1912:DX": ["Bring it on", "ROF-MAO", "POPSアニメ", 15],
+      "1913:DX": ["モニタリング", "DECO*27", "niconicoボーカロイド", 31],
+      "1914:DX": ["テトリス", "柊マグネタイト", "niconicoボーカロイド", 31],
+      "1916:DX": ["有頂天ドリーマーズ", "森羅万象", "東方Project", 15],
+      "1917:DX": ["Eureka", "sasakure.UK × ArmyTom (w/z Bitplane)", "ゲームバラエティ", 15],
+      "1918:DX": [
+        "ニルヴの心臓",
+        "TJ.hangneil + Atomic Sphere feat.Annabel",
+        "ゲームバラエティ",
+        15
+      ],
       "1919:DX": ["エンジェル ドリーム", "「太鼓の達人」より", "ゲームバラエティ", 15],
       "1920:DX": ["Hurtling Boys", "さだきち「太鼓の達人」より", "ゲームバラエティ", 15],
       "1944:DX": ["Restricted Access", "Knighthood", "ゲームバラエティ", 15],
       "1945:DX": ["胡蝶乃舞", "Srav3R", "ゲームバラエティ", 15],
-      "1946:DX": ["零號車輛", "seatrus", "ゲームバラエティ", 15]
+      "1946:DX": ["零號車輛", "seatrus", "ゲームバラエティ", 15],
+      "1951:DX": ["サイエンス", "MIMI", "niconicoボーカロイド", 15],
+      "2025:DX": ["魔法仕掛けのファンタジア", "igel", "maimai", 15],
+      "1197:DX": [
+        "劣等上等",
+        "Giga / Vivid BAD SQUAD × 鏡音リン・レン「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
+        "niconicoボーカロイド",
+        15
+      ],
+      "1218:DX": [
+        "自傷無色",
+        "ササノマリイ / 25時、ナイトコードで。 × 初音ミク「プロジェクトセカイ カラフルステージ！ feat. 初音ミク」",
+        "niconicoボーカロイド",
+        15
+      ],
+      "1639:DX": ["Burn My Soul", "She is Legend", "POPSアニメ", 15]
     },
     "dxrating": {
       "君の知らない物語:DX": ["君の知らない物語", "supercell「化物語」", "POPS＆アニメ", 15],

@@ -203,3 +203,31 @@ ordering.
 - [Fish score-import guide](https://maimai.diving-fish.com/manual/docs/category/%E5%AF%BC%E5%85%A5%E6%88%90%E7%BB%A9/)
 - [Tachi public PB implementation](https://github.com/zkldi/Tachi/blob/b38e07245b629237ce7041db9e95d603a1299694/typescript/server/src/server/router/api/v1/users/_userID/games/_game/_playtype/pbs/router.ts)
 - [Tachi maimai DX configuration](https://github.com/zkldi/Tachi/blob/b38e07245b629237ce7041db9e95d603a1299694/typescript/common/src/config/game-support/maimai-dx.ts)
+
+## Tracker song snapshot, artist spellings and the profile rating (21 December 2026)
+
+A Diving-Fish or LXNS score carries a song ID and a title but no artist. The
+importer takes the artist from `web/src/domain/import-song-metadata.json`, a
+pinned copy of both trackers' public song lists, and a chart matches the catalog
+only when title, artist, format and difficulty all agree. A song the trackers
+added after the copy was made therefore cannot match until the copy is renewed.
+
+Renew it with `scripts/build_import_metadata.py INPUTS OUTPUT --captured-on DATE
+--previous web/src/domain/import-song-metadata.json --equivalents
+config/import-artist-equivalents.json`, then format the output with the web
+workspace's Prettier. `--previous` keeps tracker rows that have left the public
+lists (songs deleted from the game, whose scores players still hold).
+`--equivalents` names songs whose artist credit is spelled differently by the
+trackers and by the catalog; each entry was compared by hand, and the build stops
+if a tracker's row no longer reads exactly as reviewed. Nothing else joins a
+tracker song to the catalog: no title-only, alias or ID match.
+
+On 21 December 2026 the renewed copy matches 5,629 of LXNS's 5,633 charts and
+5,619 of Diving-Fish's 5,623 against catalog `research-96f65527e4fb`. The four
+left are ぽっぴっぽー, whose artist is empty in both tracker lists and in the
+catalog. The October 11 copy matched 5,450 and 5,446.
+
+A China tracker profile is never given a rating reconstructed from Japan or
+international versions. When the import carries the tracker's own Best 50, the
+profile card shows the total of those fifty chart ratings, labelled "Best 50
+rating". Without a Best 50 it still shows "Rating unknown".
