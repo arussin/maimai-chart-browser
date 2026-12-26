@@ -16,6 +16,7 @@ from maimai_intelligence.registry import (
     accept_mapping,
     analysis_fingerprint,
     bootstrap,
+    collapse_repeated_observations,
     digest,
     empty,
     read_registry,
@@ -210,6 +211,96 @@ class RegistryTests(unittest.TestCase):
             anima = next(c for c in after["catalog"] if c["title"] == "ANiMA")
             self.assertEqual(anima["regional"]["JP"]["listing"], "not_observed_in_latest_capture")
             self.assertGreater(len(changed["observations"]), len(value["observations"]))
+
+    def test_unchanged_official_observations_are_stored_once_with_their_first_capture(self):
+        kept, other = official_row(), official_row("ANiMA", "xi", version="26503")
+        value, first = admit(empty(), [kept, other], when="2026-09-17T05:00:00Z")
+        rows = len(value["observations"])
+        # A new listing order changes every locator, but none of the observed values.
+        value, second = admit(value, [other, kept], when="2026-10-01T00:00:00Z", decisions={})
+        value, third = admit(
+            value,
+            [official_row(dx_lev_mas="14+"), other],
+            when="2026-11-01T00:00:00Z",
+            decisions={},
+        )
+        self.assertEqual(len(value["observations"]), rows + 1)
+        levels = [
+            o
+            for o in value["observations"].values()
+            if o["field"] == "level" and o["value"].startswith("14")
+        ]
+        runs = {(o["value"], o.get("first_snapshot_id"), o["snapshot_id"]) for o in levels}
+        self.assertEqual(
+            runs,
+            {
+                ("14", first["snapshot_id"], third["snapshot_id"]),  # ANiMA, never changed
+                ("14", first["snapshot_id"], second["snapshot_id"]),
+                ("14+", None, third["snapshot_id"]),
+            },
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            write_registry(value, Path(temp) / "registry")
+            self.assertEqual(read_registry(Path(temp) / "registry"), value)
+        again = deepcopy(value)
+        collapse_repeated_observations(again)
+        self.assertEqual(again, value)
+
+    def test_collapsing_previously_full_captures_does_not_change_the_catalog(self):
+        rows = [official_row(), official_row("ANiMA", "xi", version="26503")]
+        with patch("maimai_intelligence.official_inventory.collapse_repeated_observations"):
+            full, _ = admit(empty(), rows, when="2026-09-17T05:00:00Z")
+            full, _ = admit(full, rows[:1], when="2026-10-01T00:00:00Z", decisions={})
+            full, _ = admit(full, rows[::-1], when="2026-11-01T00:00:00Z", decisions={})
+        collapsed = deepcopy(full)
+        collapse_repeated_observations(collapsed)
+        validate(collapsed)
+        self.assertLess(len(collapsed["observations"]), len(full["observations"]))
+        before, after = project_registry(full, {}), project_registry(collapsed, {})
+        before["registry"].pop("sha256")
+        after["registry"].pop("sha256")
+        self.assertEqual(before, after)
+        # ANiMA was absent from the middle capture, so its two sightings stay separate.
+        anima = next(s for s, r in full["songs"].items() if r["metadata"]["title"] == "ANiMA")
+        sightings = [o for o in collapsed["observations"].values() if o["subject_id"] == anima]
+        self.assertEqual(len(sightings), 2)
+        self.assertTrue(all("first_snapshot_id" not in o for o in sightings))
+
+    def test_a_collapsed_capture_must_still_account_for_every_row(self):
+        value, first = admit(empty(), [official_row()], when="2026-09-17T05:00:00Z")
+        value, second = admit(
+            value, [official_row(sort="2")], when="2026-10-01T00:00:00Z", decisions={}
+        )
+        value, foreign = admit(
+            value,
+            [official_row()],
+            region="INTL",
+            decisions={
+                assertion(official_row()): {
+                    "action": "link",
+                    "song_id": next(iter(value["songs"])),
+                    "evidence": "Authored regional fixture",
+                }
+            },
+        )
+        oid = next(
+            oid
+            for oid, o in value["observations"].items()
+            if o["field"] == "level" and o.get("first_snapshot_id") == first["snapshot_id"]
+        )
+        for change in ("run", "row"):
+            damaged = deepcopy(value)
+            if change == "run":
+                del damaged["observations"][oid]["first_snapshot_id"]
+            else:
+                del damaged["observations"][oid]
+            with self.assertRaisesRegex(ValueError, "Incomplete or inconsistent"):
+                validate(damaged)
+        for bad in (second["snapshot_id"], foreign["snapshot_id"], "sega-jp:unknown"):
+            damaged = deepcopy(value)
+            damaged["observations"][oid]["first_snapshot_id"] = bad
+            with self.assertRaisesRegex(ValueError, "Invalid official observation run"):
+                validate(damaged)
 
     def test_required_capture_is_atomic_and_new_identity_needs_review(self):
         raw = canonical([official_row()])
