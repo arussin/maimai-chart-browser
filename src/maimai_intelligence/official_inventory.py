@@ -184,6 +184,8 @@ def apply_snapshot(value, raw, source, decisions, *, count_review=None):
     if sid in result["sources"]:
         # Same bytes are the same observation; do not make old content appear newer.
         return validate(result)
+    if previous and source["captured_at"] == previous[-1]["captured_at"]:
+        raise ValueError("Different official captures need different observation times")
     result["sources"][sid] = source
     if count_review:
         result["sources"][sid] = {**source, "count_review": count_review}

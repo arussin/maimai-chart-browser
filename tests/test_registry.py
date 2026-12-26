@@ -489,6 +489,10 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(value, original)
         with self.assertRaises(ValueError):
             apply_snapshot(value, raw + b" ", source, {})
+        # The same capture may be applied again; another one needs its own time.
+        self.assertEqual(apply_snapshot(value, raw, source, {}), value)
+        with self.assertRaisesRegex(ValueError, "different observation times"):
+            admit(value, [official_row(sort="2")], decisions={})
 
     def test_regional_labels_do_not_overwrite_or_imply_playability(self):
         value, _ = admit(empty(), [official_row(dx_lev_adv="8")])

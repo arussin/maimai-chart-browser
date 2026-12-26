@@ -214,7 +214,11 @@ class RefreshDecisionContracts(unittest.TestCase):
                 )
 
     def test_wiki_refresh_checks_linked_then_retained_then_discovered_pages(self):
-        self.value, _ = admit(self.value, [official_row("Discovery Song", "Discovery Artist")])
+        self.value, _ = admit(
+            self.value,
+            [official_row("Discovery Song", "Discovery Artist")],
+            when="2026-09-17T06:00:00Z",
+        )
         raw = wiki()
         proposal = propose(
             self.value,
