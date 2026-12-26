@@ -2,4 +2,4 @@
 * text=auto eol=lf
 
 # Registry manifest digests bind these exact existing file bytes.
-registry/*.json -text
+registry/**/*.json -text

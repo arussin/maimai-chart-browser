@@ -438,7 +438,7 @@ class CoverageBoundaryTests(unittest.TestCase):
         path = self.root / "aggregate.json"
         path.write_bytes(canonical(value))
         with (
-            patch("maimai_intelligence.coverage_store.MAX_BYTES", 256),
+            patch("maimai_intelligence.registry.MAX_TABLE_BYTES", 256),
             self.assertRaisesRegex(ValueError, "table exceeds"),
         ):
             read_registry_document(path)

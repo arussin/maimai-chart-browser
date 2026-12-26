@@ -13,8 +13,8 @@ from typing import Any
 from .artwork_store import verify_asset
 from .coverage_runtime import producer_identity
 from .metadata_policy import BUILTIN_CONTEXT, PolicyContext
-from .registry import TABLES, validate
-from .snapshots import MAX_BYTES, atomic_json, canonical, digest, read_json
+from .registry import MAX_REGISTRY_BYTES, TABLES, check_table_bytes, validate
+from .snapshots import atomic_json, canonical, digest, read_json
 
 VERSION = "coverage-checkpoint-1"
 RECEIPTS = (
@@ -27,9 +27,9 @@ RECEIPTS = (
 
 
 def read_registry_document(path, *, policy_context: PolicyContext = BUILTIN_CONTEXT):
-    # Registry storage already bounds each table separately. A private checkpoint
-    # contains all those tables, unlike ordinary 32 MiB provider documents.
-    limit = MAX_BYTES * len(TABLES) + 65536
+    # A private checkpoint holds every table in one file, unlike ordinary 32 MiB
+    # provider documents, so it follows the registry's own table and total bounds.
+    limit = MAX_REGISTRY_BYTES + 65536
     with Path(path).open("rb") as stream:
         raw = stream.read(limit + 1)
     if len(raw) > limit:
@@ -38,8 +38,7 @@ def read_registry_document(path, *, policy_context: PolicyContext = BUILTIN_CONT
         raw, parse_constant=lambda _: (_ for _ in ()).throw(ValueError("Nonfinite registry JSON"))
     )
     validate(value, policy_context=policy_context)
-    if any(len(canonical(value[table])) + 1 > MAX_BYTES for table in TABLES):
-        raise ValueError("Registry checkpoint table exceeds its byte budget")
+    check_table_bytes({table: len(canonical(value[table])) + 1 for table in TABLES})
     return value
 
 
@@ -81,7 +80,8 @@ def _validate_staged(root, path, manifest, *, policy_context: PolicyContext = BU
     for name, entry in manifest["files"].items():
         if name not in {*RECEIPTS, "base.json", "result.json"}:
             raise ValueError("Unexpected coverage checkpoint file")
-        raw = (path / name).read_bytes()
+        with (path / name).open("rb") as stream:
+            raw = stream.read(entry["bytes"] + 1)
         if len(raw) != entry["bytes"] or hashlib.sha256(raw).hexdigest() != entry["sha256"]:
             raise ValueError("Coverage checkpoint file integrity mismatch")
     if set(manifest["files"]) != {*RECEIPTS, "base.json", "result.json"}:
