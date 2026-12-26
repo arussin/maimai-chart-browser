@@ -11,7 +11,11 @@ def source_references(value: object) -> set[str]:
     found: set[str] = set()
     if isinstance(value, dict):
         for key, item in value.items():
-            if key in {"snapshot_id", "availability_snapshot_id"} and isinstance(item, str):
+            if key in {
+                "snapshot_id",
+                "first_snapshot_id",
+                "availability_snapshot_id",
+            } and isinstance(item, str):
                 found.add(item)
             else:
                 found.update(source_references(item))

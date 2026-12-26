@@ -17,6 +17,7 @@ from .registry import (
     accept_mapping,
     admit_chart,
     admit_song,
+    collapse_repeated_observations,
     digest,
     metadata_candidates,
     resolve,
@@ -260,6 +261,9 @@ def apply_snapshot(value, raw, source, decisions, *, count_review=None):
             "observed_at": source["captured_at"],
             "effective_date": None,
         }
+    # Check the complete capture first; collapsing must not hide a missing row.
+    validate(result)
+    collapse_repeated_observations(result)
     return validate(result)
 
 

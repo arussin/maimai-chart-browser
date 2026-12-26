@@ -47,6 +47,50 @@ def _id(value, kind):
         return False
 
 
+def official_captures(sources: dict[str, Any]) -> dict[str, list[str]]:
+    """Accepted SEGA capture IDs by provider, in the order catalog readers rank them."""
+    result: dict[str, list[str]] = {}
+    for source_id, source in sources.items():
+        if source.get("provider") in {"sega-jp", "sega-intl"}:
+            result.setdefault(source["provider"], []).append(source_id)
+    for captures in result.values():
+        captures.sort(key=lambda source_id: (sources[source_id].get("captured_at", ""), source_id))
+    return result
+
+
+def collapse_repeated_observations(value: dict[str, Any]) -> None:
+    """Store an unchanged official observation once, on the newest capture that repeats it.
+
+    The kept row names the first capture of its unbroken run in `first_snapshot_id`, so
+    every capture between the two still accounts for it. A value that changed, or that
+    skipped a capture, keeps its own row. The newest capture always stays complete.
+    """
+    observations = value["observations"]
+    for captures in official_captures(value["sources"]).values():
+        held: dict[str, dict[tuple[str, str], list[dict[str, Any]]]] = {
+            source_id: {} for source_id in captures
+        }
+        for row in observations.values():
+            if row["snapshot_id"] in held:
+                held[row["snapshot_id"]].setdefault((row["subject_id"], row["field"]), []).append(
+                    row
+                )
+        for older, newer in zip(captures, captures[1:], strict=False):
+            for key, earlier in held[older].items():
+                later = held[newer].get(key, [])
+                # Two source rows can reach one chart. Without a single pair there is
+                # no unambiguous run, so both captures keep their rows.
+                if len(earlier) != 1 or len(later) != 1 or "first_snapshot_id" in later[0]:
+                    continue
+                if any(
+                    earlier[0].get(k) != later[0].get(k)
+                    for k in ("value", "region", "game_release", "effective_date")
+                ):
+                    continue
+                later[0]["first_snapshot_id"] = earlier[0].get("first_snapshot_id", older)
+                del observations[earlier[0]["observation_id"]]
+
+
 def validate(
     value: dict[str, Any], *, policy_context: PolicyContext = BUILTIN_CONTEXT
 ) -> dict[str, Any]:
@@ -93,6 +137,12 @@ def validate(
                 key = value[kind][key]["redirect"]
     subjects = value["songs"].keys() | value["charts"].keys()
     source_counts = {}
+    captures = official_captures(value["sources"])
+    position = {
+        source_id: (provider, index)
+        for provider, ordered in captures.items()
+        for index, source_id in enumerate(ordered)
+    }
     policies = policy_context.policies
     for oid, observation in value["observations"].items():
         if (
@@ -102,8 +152,16 @@ def validate(
             or observation.get("observation_id") != oid
         ):
             raise ValueError("Orphaned registry observation")
-        counts = source_counts.setdefault(observation["snapshot_id"], {})
-        counts[observation["field"]] = counts.get(observation["field"], 0) + 1
+        covered = [observation["snapshot_id"]]
+        if "first_snapshot_id" in observation:
+            provider, last = position.get(observation["snapshot_id"], (None, 0))
+            first_provider, first = position.get(observation["first_snapshot_id"], (None, 0))
+            if provider is None or provider != first_provider or first >= last:
+                raise ValueError("Invalid official observation run")
+            covered = captures[provider][first : last + 1]
+        for source_id in covered:
+            counts = source_counts.setdefault(source_id, {})
+            counts[observation["field"]] = counts.get(observation["field"], 0) + 1
         if observation.get("policy") == "metadata-waterfall-1":
             from .metadata_policy import FIELDS, number
 

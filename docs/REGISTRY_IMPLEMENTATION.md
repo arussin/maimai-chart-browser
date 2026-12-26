@@ -73,7 +73,16 @@ are proposals until an explicit, evidenced decision accepts them. Song redirects
 retain their history; merges require disjoint variants and explicit evidence.
 
 Each observation is bound to a source snapshot and region. Repeated identical
-capture bytes do not become a newer observation. A chart missing from a complete
+capture bytes do not become a newer observation. An official value that a newer
+capture repeats unchanged is stored once, on the newest capture, with
+`first_snapshot_id` naming the first capture of that unbroken run. A changed
+value, or one missing from a capture in between, keeps its own row. Every
+accepted capture must still account for all of its declared songs and chart
+slots, counting the runs that span it. The source-row hash and position are kept
+for the newest capture of a run only, since SEGA reorders its list; the retained
+raw capture holds the earlier ones. A registry whose captures are all stored in
+full remains valid, and is collapsed when the next changed capture is accepted.
+Code from before this rule refuses a collapsed registry as incomplete. A chart missing from a complete
 later capture becomes `not_observed_in_latest_capture`, without losing its
 identity or last positive metadata. `removed` and `announced` states require a
 separate notice source, effective date and evidence; absence alone cannot create
