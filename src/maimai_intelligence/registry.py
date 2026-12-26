@@ -9,8 +9,9 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Iterable, Iterator
 from copy import deepcopy
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -20,6 +21,12 @@ from .metadata_policy import BUILTIN_CONTEXT, PolicyContext
 from .snapshots import MAX_BYTES, atomic_json, canonical, read_json
 
 VERSION = "maimai-registry-1"
+# How the tables are stored. The registry itself, and its digest, stay at VERSION.
+SPLIT_VERSION = "maimai-registry-split-1"
+PARTS = "0123456789abcdef"
+# MAX_BYTES bounds every stored file. These bound what the files add up to.
+MAX_TABLE_BYTES = 256 * 1024 * 1024
+MAX_REGISTRY_BYTES = 512 * 1024 * 1024
 TABLES = ("songs", "charts", "observations", "mappings", "legacy-ids", "sources")
 DIFFICULTIES = {"BASIC", "ADVANCED", "EXPERT", "MASTER", "RE:MASTER"}
 STATES = {"available", "missing", "unreviewed", "ambiguous", "unsupported", "not_prepared"}
@@ -47,14 +54,28 @@ def _id(value, kind):
         return False
 
 
+def capture_time(source: dict[str, Any]) -> datetime:
+    """When an official capture was made, comparable however its time was written."""
+    captured = source.get("captured_at")
+    if not isinstance(captured, str):
+        raise ValueError("Official observation time is missing")
+    parsed = datetime.fromisoformat(captured.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        raise ValueError("Official observation time requires a timezone")
+    return parsed.astimezone(UTC)
+
+
 def official_captures(sources: dict[str, Any]) -> dict[str, list[str]]:
-    """Accepted SEGA capture IDs by provider, in the order catalog readers rank them."""
+    """Accepted SEGA capture IDs by provider, oldest first."""
     result: dict[str, list[str]] = {}
     for source_id, source in sources.items():
         if source.get("provider") in {"sega-jp", "sega-intl"}:
             result.setdefault(source["provider"], []).append(source_id)
     for captures in result.values():
-        captures.sort(key=lambda source_id: (sources[source_id].get("captured_at", ""), source_id))
+        times = {source_id: capture_time(sources[source_id]) for source_id in captures}
+        if len(set(times.values())) != len(times):
+            raise ValueError("Different official captures need different observation times")
+        captures.sort(key=times.__getitem__)
     return result
 
 
@@ -89,6 +110,85 @@ def collapse_repeated_observations(value: dict[str, Any]) -> None:
                     continue
                 later[0]["first_snapshot_id"] = earlier[0].get("first_snapshot_id", older)
                 del observations[earlier[0]["observation_id"]]
+
+
+def _official_run(
+    observation: dict[str, Any], position: dict[str, tuple[str, int]]
+) -> tuple[str, int, int] | None:
+    """The provider and the first and last capture an official observation covers."""
+    last = position.get(observation["snapshot_id"])
+    if "first_snapshot_id" not in observation:
+        return (last[0], last[1], last[1]) if last else None
+    named = observation["first_snapshot_id"]
+    first = position.get(named) if isinstance(named, str) else None
+    if last is None or first is None or first[0] != last[0] or first[1] >= last[1]:
+        raise ValueError("Invalid official observation run")
+    return last[0], first[1], last[1]
+
+
+def _official_counts(
+    value: dict[str, Any], captures: dict[str, list[str]]
+) -> dict[tuple[str, str], int]:
+    """Check official runs and count the rows covering each capture, by field."""
+    position = {
+        source_id: (provider, index)
+        for provider, ordered in captures.items()
+        for index, source_id in enumerate(ordered)
+    }
+    runs: dict[tuple[str, str, str], list[tuple[int, int, object]]] = {}
+    steps: dict[tuple[str, str], list[int]] = {}
+    for observation in value["observations"].values():
+        run = _official_run(observation, position)
+        if run is None:
+            continue
+        provider, first, last = run
+        field = observation["field"]
+        runs.setdefault((provider, observation["subject_id"], field), []).append(
+            (first, last, observation["value"])
+        )
+        change = steps.setdefault((provider, field), [0] * (len(captures[provider]) + 1))
+        change[first] += 1
+        change[last + 1] -= 1
+    for spans in runs.values():
+        spans.sort(key=lambda span: span[:2])
+        for before, after in zip(spans, spans[1:], strict=False):
+            # Two source rows can reach one chart in one capture. A run never shares one.
+            if after[0] <= before[1] and (before[0] < before[1] or after[0] < after[1]):
+                raise ValueError("Overlapping official observation runs")
+    for (provider, subject, field), spans in runs.items():
+        if field == "level" and (provider, subject, "listing") not in runs:
+            raise ValueError("Incomplete official chart listing")
+        if field != "listing":
+            continue
+        # Once observed, a chart is listed or explicitly not observed in every later capture.
+        if spans[-1][1] != len(captures[provider]) - 1 or any(
+            after[0] != before[1] + 1 for before, after in zip(spans, spans[1:], strict=False)
+        ):
+            raise ValueError("Incomplete official chart listing")
+        if any(state not in {"listed", "not_observed_in_latest_capture"} for *_, state in spans):
+            raise ValueError("Invalid official chart listing")
+        listed = _covered((first, last) for first, last, state in spans if state == "listed")
+        levels = runs.get((provider, subject, "level"), [])
+        if listed != _covered((first, last) for first, last, _ in levels):
+            raise ValueError("Incomplete official chart listing")
+    counts = {}
+    for (provider, field), change in steps.items():
+        total = 0
+        for source_id, step in zip(captures[provider], change, strict=False):
+            total += step
+            counts[source_id, field] = total
+    return counts
+
+
+def _covered(spans: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Join ordered spans that touch, so equal coverage compares equal."""
+    result: list[tuple[int, int]] = []
+    for first, last in spans:
+        if result and first <= result[-1][1] + 1:
+            result[-1] = (result[-1][0], max(last, result[-1][1]))
+        else:
+            result.append((first, last))
+    return result
 
 
 def validate(
@@ -136,13 +236,6 @@ def validate(
                 seen.add(key)
                 key = value[kind][key]["redirect"]
     subjects = value["songs"].keys() | value["charts"].keys()
-    source_counts = {}
-    captures = official_captures(value["sources"])
-    position = {
-        source_id: (provider, index)
-        for provider, ordered in captures.items()
-        for index, source_id in enumerate(ordered)
-    }
     policies = policy_context.policies
     for oid, observation in value["observations"].items():
         if (
@@ -152,16 +245,6 @@ def validate(
             or observation.get("observation_id") != oid
         ):
             raise ValueError("Orphaned registry observation")
-        covered = [observation["snapshot_id"]]
-        if "first_snapshot_id" in observation:
-            provider, last = position.get(observation["snapshot_id"], (None, 0))
-            first_provider, first = position.get(observation["first_snapshot_id"], (None, 0))
-            if provider is None or provider != first_provider or first >= last:
-                raise ValueError("Invalid official observation run")
-            covered = captures[provider][first : last + 1]
-        for source_id in covered:
-            counts = source_counts.setdefault(source_id, {})
-            counts[observation["field"]] = counts.get(observation["field"], 0) + 1
         if observation.get("policy") == "metadata-waterfall-1":
             from .metadata_policy import FIELDS, number
 
@@ -194,6 +277,7 @@ def validate(
                 )
     from .official_contract import PARSER, URLS
 
+    official_counts = _official_counts(value, official_captures(value["sources"]))
     for source_id, source in value["sources"].items():
         binding = policy_context.binding(source.get("provider", ""))
         if binding is not None and (
@@ -210,12 +294,10 @@ def validate(
             or source.get("snapshot_id") != source_id
             or source.get("acquisition") != "complete_validated_capture"
             or not re.fullmatch(r"[0-9a-f]{64}", source.get("sha256", ""))
-            or source_counts.get(source_id, {}).get("metadata", 0) != source.get("ordinary_rows")
-            or source_counts.get(source_id, {}).get("level", 0) != source.get("chart_slots")
+            or official_counts.get((source_id, "metadata"), 0) != source.get("ordinary_rows")
+            or official_counts.get((source_id, "level"), 0) != source.get("chart_slots")
         ):
             raise ValueError("Incomplete or inconsistent accepted official snapshot")
-        if datetime.fromisoformat(source["captured_at"].replace("Z", "+00:00")).tzinfo is None:
-            raise ValueError("Official observation time requires a timezone")
     foreign = set()
     for mapping in value["mappings"].values():
         key = (mapping.get("provider"), mapping.get("game"), mapping.get("provider_id"))
@@ -249,53 +331,134 @@ def validate(
     return validate_enrichment(value)
 
 
+def table_part(key: str) -> str:
+    """The part file that holds a record, spread evenly by a hash of its key."""
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[0]
+
+
+def _part_paths(table: str) -> dict[str, str]:
+    return {part: f"{table}/{part}.json" for part in PARTS}
+
+
+def _table_parts(rows: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any], bytes]]:
+    """Each part of a table with its records and stored bytes, within the file limit."""
+    split: dict[str, dict[str, Any]] = {part: {} for part in PARTS}
+    for key, row in rows.items():
+        split[table_part(key)][key] = row
+    for part, held in split.items():
+        raw = canonical(held) + b"\n"
+        if len(raw) > MAX_BYTES:
+            raise ValueError("Registry table part exceeds its byte budget")
+        yield part, held, raw
+
+
+def _check_table_bytes(sizes: dict[str, int]) -> None:
+    """Bound each complete table and the registry, however many files store them."""
+    if any(size > MAX_TABLE_BYTES for size in sizes.values()):
+        raise ValueError("Registry table exceeds its byte budget")
+    if sum(sizes.values()) > MAX_REGISTRY_BYTES:
+        raise ValueError("Registry exceeds its total byte budget")
+
+
+def check_registry_bytes(value: dict[str, Any]) -> None:
+    """Refuse a registry that `write_registry` could not store."""
+    _check_table_bytes(
+        {table: sum(len(raw) for _, _, raw in _table_parts(value[table])) for table in TABLES}
+    )
+
+
+def _part_bytes(ref: object, expected: str) -> int:
+    if (
+        not isinstance(ref, dict)
+        or ref.get("path") != expected
+        or type(ref.get("bytes")) is not int
+        or not 0 < ref["bytes"] <= MAX_BYTES
+    ):
+        raise ValueError("Invalid registry reference")
+    return ref["bytes"]
+
+
+def _read_part(root: Path, ref: dict[str, Any]) -> dict[str, Any]:
+    path = (root / ref["path"]).resolve()
+    # Compare text: Windows paths ignore case, and other systems would not find the file.
+    if not path.is_relative_to(root) or path.relative_to(root).as_posix() != ref["path"]:
+        raise ValueError("Registry reference leaves its directory")
+    with path.open("rb") as stream:
+        raw = stream.read(ref["bytes"] + 1)
+    if len(raw) != ref["bytes"] or hashlib.sha256(raw).hexdigest() != ref.get("sha256"):
+        raise ValueError("Registry integrity mismatch")
+    return json.loads(raw)
+
+
 def read_registry(
     directory: Path | str, *, policy_context: PolicyContext = BUILTIN_CONTEXT
 ) -> dict[str, Any]:
+    """Read a registry stored as split tables, or as the earlier single files."""
     root = Path(directory).resolve()
     manifest = read_json(root / "manifest.json")
-    if manifest.get("schema_version") != VERSION or set(manifest.get("files", {})) != set(TABLES):
+    files = manifest.get("files")
+    layout = manifest.get("schema_version")
+    if (
+        layout not in {VERSION, SPLIT_VERSION}
+        or not isinstance(files, dict)
+        or set(files) != set(TABLES)
+    ):
         raise ValueError("Incomplete registry manifest")
-    result = {"schema_version": VERSION}
-    for table, ref in manifest["files"].items():
-        if (
-            ref.get("path") != table + ".json"
-            or type(ref.get("bytes")) is not int
-            or not 0 < ref["bytes"] <= MAX_BYTES
-        ):
-            raise ValueError("Invalid registry reference")
-        path = (root / ref["path"]).resolve()
-        if path.parent != root:
-            raise ValueError("Registry reference leaves its directory")
-        with path.open("rb") as stream:
-            raw = stream.read(ref["bytes"] + 1)
-        if len(raw) != ref["bytes"] or hashlib.sha256(raw).hexdigest() != ref.get("sha256"):
-            raise ValueError("Registry integrity mismatch")
-        result[table] = json.loads(raw)
+    # Check every reference and the totals before reading any table.
+    sizes = {}
+    for table, refs in files.items():
+        if layout == VERSION:
+            sizes[table] = _part_bytes(refs, table + ".json")
+            continue
+        if not isinstance(refs, dict) or set(refs) != set(PARTS):
+            raise ValueError("Incomplete registry manifest")
+        sizes[table] = sum(
+            _part_bytes(refs[part], path) for part, path in _part_paths(table).items()
+        )
+    _check_table_bytes(sizes)
+    result: dict[str, Any] = {"schema_version": VERSION}
+    for table in TABLES:
+        if layout == VERSION:
+            result[table] = _read_part(root, files[table])
+            continue
+        rows: dict[str, Any] = {}
+        for part in PARTS:
+            held = _read_part(root, files[table][part])
+            if not isinstance(held, dict) or any(table_part(key) != part for key in held):
+                raise ValueError("Registry record is stored in the wrong part")
+            rows.update(held)
+        # Catalog lists follow record order, so restore the order of a single file.
+        result[table] = dict(sorted(rows.items()))
     return validate(result, policy_context=policy_context)
 
 
 def write_registry(
     value: dict[str, Any], directory: Path | str, *, policy_context: PolicyContext = BUILTIN_CONTEXT
-) -> None:
+) -> Path:
     """Write a fresh candidate. Existing registries are never partially overwritten."""
     validate(value, policy_context=policy_context)
     root = Path(directory)
     if root.exists() and any(root.iterdir()):
         raise ValueError("Use a fresh registry destination")
-    entries = {}
+    entries: dict[str, dict[str, Any]] = {}
+    contents = {}
     for table in TABLES:
-        raw = canonical(value[table]) + b"\n"
-        if len(raw) > MAX_BYTES:
-            raise ValueError("Registry table exceeds its byte budget")
-        entries[table] = {
-            "path": table + ".json",
-            "bytes": len(raw),
-            "sha256": hashlib.sha256(raw).hexdigest(),
-        }
-    for table in TABLES:
-        atomic_json(root / (table + ".json"), value[table])
-    atomic_json(root / "manifest.json", {"schema_version": VERSION, "files": entries})
+        paths = _part_paths(table)
+        entries[table] = {}
+        for part, held, raw in _table_parts(value[table]):
+            entries[table][part] = {
+                "path": paths[part],
+                "bytes": len(raw),
+                "sha256": hashlib.sha256(raw).hexdigest(),
+            }
+            contents[paths[part]] = held
+    _check_table_bytes(
+        {table: sum(ref["bytes"] for ref in refs.values()) for table, refs in entries.items()}
+    )
+    for path, rows in contents.items():
+        atomic_json(root / path, rows)
+    # The manifest is written last, so an interrupted write never looks complete.
+    atomic_json(root / "manifest.json", {"schema_version": SPLIT_VERSION, "files": entries})
     return root
 
 
