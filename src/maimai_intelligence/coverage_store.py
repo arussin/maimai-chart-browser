@@ -10,11 +10,12 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
+from . import registry
 from .artwork_store import verify_asset
 from .coverage_runtime import producer_identity
 from .metadata_policy import BUILTIN_CONTEXT, PolicyContext
-from .registry import MAX_REGISTRY_BYTES, TABLES, check_table_bytes, validate
-from .snapshots import atomic_json, canonical, digest, read_json
+from .registry import check_registry_bytes, validate
+from .snapshots import MAX_BYTES, atomic_json, canonical, digest, read_json
 
 VERSION = "coverage-checkpoint-1"
 RECEIPTS = (
@@ -24,12 +25,17 @@ RECEIPTS = (
     "coverage-audit.json",
     "source-captures.json",
 )
+REGISTRIES = {"base.json", "result.json", "coverage-start.json"}
+
+
+def _document_limit() -> int:
+    return registry.MAX_REGISTRY_BYTES + 65536
 
 
 def read_registry_document(path, *, policy_context: PolicyContext = BUILTIN_CONTEXT):
     # A private checkpoint holds every table in one file, unlike ordinary 32 MiB
     # provider documents, so it follows the registry's own table and total bounds.
-    limit = MAX_REGISTRY_BYTES + 65536
+    limit = _document_limit()
     with Path(path).open("rb") as stream:
         raw = stream.read(limit + 1)
     if len(raw) > limit:
@@ -38,7 +44,7 @@ def read_registry_document(path, *, policy_context: PolicyContext = BUILTIN_CONT
         raw, parse_constant=lambda _: (_ for _ in ()).throw(ValueError("Nonfinite registry JSON"))
     )
     validate(value, policy_context=policy_context)
-    check_table_bytes({table: len(canonical(value[table])) + 1 for table in TABLES})
+    check_registry_bytes(value)
     return value
 
 
@@ -77,15 +83,21 @@ def _read_checkpoint(
 
 def _validate_staged(root, path, manifest, *, policy_context: PolicyContext = BUILTIN_CONTEXT):
     policy_context.require_manifest(manifest.get("source_registrations", []))
-    for name, entry in manifest["files"].items():
-        if name not in {*RECEIPTS, "base.json", "result.json"}:
-            raise ValueError("Unexpected coverage checkpoint file")
+    files = manifest.get("files")
+    if not isinstance(files, dict) or set(files) != {*RECEIPTS, "base.json", "result.json"}:
+        raise ValueError("Incomplete coverage checkpoint")
+    for name, entry in files.items():
+        limit = _document_limit() if name in REGISTRIES else MAX_BYTES
+        if (
+            not isinstance(entry, dict)
+            or type(entry.get("bytes")) is not int
+            or not 0 < entry["bytes"] <= limit
+        ):
+            raise ValueError("Invalid coverage checkpoint file reference")
         with (path / name).open("rb") as stream:
             raw = stream.read(entry["bytes"] + 1)
-        if len(raw) != entry["bytes"] or hashlib.sha256(raw).hexdigest() != entry["sha256"]:
+        if len(raw) != entry["bytes"] or hashlib.sha256(raw).hexdigest() != entry.get("sha256"):
             raise ValueError("Coverage checkpoint file integrity mismatch")
-    if set(manifest["files"]) != {*RECEIPTS, "base.json", "result.json"}:
-        raise ValueError("Incomplete coverage checkpoint")
     for relative, asset in manifest["assets"].items():
         verify_asset(root, relative, asset)
     for name, field in (("base.json", "base_sha256"), ("result.json", "result_sha256")):

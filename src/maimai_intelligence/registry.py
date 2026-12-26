@@ -9,9 +9,9 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from copy import deepcopy
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -54,14 +54,28 @@ def _id(value, kind):
         return False
 
 
+def capture_time(source: dict[str, Any]) -> datetime:
+    """When an official capture was made, comparable however its time was written."""
+    captured = source.get("captured_at")
+    if not isinstance(captured, str):
+        raise ValueError("Official observation time is missing")
+    parsed = datetime.fromisoformat(captured.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        raise ValueError("Official observation time requires a timezone")
+    return parsed.astimezone(UTC)
+
+
 def official_captures(sources: dict[str, Any]) -> dict[str, list[str]]:
-    """Accepted SEGA capture IDs by provider, in the order catalog readers rank them."""
+    """Accepted SEGA capture IDs by provider, oldest first."""
     result: dict[str, list[str]] = {}
     for source_id, source in sources.items():
         if source.get("provider") in {"sega-jp", "sega-intl"}:
             result.setdefault(source["provider"], []).append(source_id)
     for captures in result.values():
-        captures.sort(key=lambda source_id: (sources[source_id].get("captured_at", ""), source_id))
+        times = {source_id: capture_time(sources[source_id]) for source_id in captures}
+        if len(set(times.values())) != len(times):
+            raise ValueError("Different official captures need different observation times")
+        captures.sort(key=times.__getitem__)
     return result
 
 
@@ -151,6 +165,8 @@ def _official_counts(
             after[0] != before[1] + 1 for before, after in zip(spans, spans[1:], strict=False)
         ):
             raise ValueError("Incomplete official chart listing")
+        if any(state not in {"listed", "not_observed_in_latest_capture"} for *_, state in spans):
+            raise ValueError("Invalid official chart listing")
         listed = _covered((first, last) for first, last, state in spans if state == "listed")
         levels = runs.get((provider, subject, "level"), [])
         if listed != _covered((first, last) for first, last, _ in levels):
@@ -282,8 +298,6 @@ def validate(
             or official_counts.get((source_id, "level"), 0) != source.get("chart_slots")
         ):
             raise ValueError("Incomplete or inconsistent accepted official snapshot")
-        if datetime.fromisoformat(source["captured_at"].replace("Z", "+00:00")).tzinfo is None:
-            raise ValueError("Official observation time requires a timezone")
     foreign = set()
     for mapping in value["mappings"].values():
         key = (mapping.get("provider"), mapping.get("game"), mapping.get("provider_id"))
@@ -326,7 +340,34 @@ def _part_paths(table: str) -> dict[str, str]:
     return {part: f"{table}/{part}.json" for part in PARTS}
 
 
-def _read_part(root: Path, ref: dict[str, Any], expected: str) -> bytes:
+def _table_parts(rows: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any], bytes]]:
+    """Each part of a table with its records and stored bytes, within the file limit."""
+    split: dict[str, dict[str, Any]] = {part: {} for part in PARTS}
+    for key, row in rows.items():
+        split[table_part(key)][key] = row
+    for part, held in split.items():
+        raw = canonical(held) + b"\n"
+        if len(raw) > MAX_BYTES:
+            raise ValueError("Registry table part exceeds its byte budget")
+        yield part, held, raw
+
+
+def _check_table_bytes(sizes: dict[str, int]) -> None:
+    """Bound each complete table and the registry, however many files store them."""
+    if any(size > MAX_TABLE_BYTES for size in sizes.values()):
+        raise ValueError("Registry table exceeds its byte budget")
+    if sum(sizes.values()) > MAX_REGISTRY_BYTES:
+        raise ValueError("Registry exceeds its total byte budget")
+
+
+def check_registry_bytes(value: dict[str, Any]) -> None:
+    """Refuse a registry that `write_registry` could not store."""
+    _check_table_bytes(
+        {table: sum(len(raw) for _, _, raw in _table_parts(value[table])) for table in TABLES}
+    )
+
+
+def _part_bytes(ref: object, expected: str) -> int:
     if (
         not isinstance(ref, dict)
         or ref.get("path") != expected
@@ -334,22 +375,19 @@ def _read_part(root: Path, ref: dict[str, Any], expected: str) -> bytes:
         or not 0 < ref["bytes"] <= MAX_BYTES
     ):
         raise ValueError("Invalid registry reference")
-    path = (root / expected).resolve()
-    if path != root / expected:
+    return ref["bytes"]
+
+
+def _read_part(root: Path, ref: dict[str, Any]) -> dict[str, Any]:
+    path = (root / ref["path"]).resolve()
+    # Compare text: Windows paths ignore case, and other systems would not find the file.
+    if not path.is_relative_to(root) or path.relative_to(root).as_posix() != ref["path"]:
         raise ValueError("Registry reference leaves its directory")
     with path.open("rb") as stream:
         raw = stream.read(ref["bytes"] + 1)
     if len(raw) != ref["bytes"] or hashlib.sha256(raw).hexdigest() != ref.get("sha256"):
         raise ValueError("Registry integrity mismatch")
-    return raw
-
-
-def check_table_bytes(sizes: dict[str, int]) -> None:
-    """Bound each complete table and the registry, however many files store them."""
-    if any(size > MAX_TABLE_BYTES for size in sizes.values()):
-        raise ValueError("Registry table exceeds its byte budget")
-    if sum(sizes.values()) > MAX_REGISTRY_BYTES:
-        raise ValueError("Registry exceeds its total byte budget")
+    return json.loads(raw)
 
 
 def read_registry(
@@ -366,26 +404,26 @@ def read_registry(
         or set(files) != set(TABLES)
     ):
         raise ValueError("Incomplete registry manifest")
-    result: dict[str, Any] = {"schema_version": VERSION}
-    if layout == VERSION:
-        for table in TABLES:
-            result[table] = json.loads(_read_part(root, files[table], table + ".json"))
-        return validate(result, policy_context=policy_context)
+    # Check every reference and the totals before reading any table.
     sizes = {}
-    for table, parts in files.items():
-        if not isinstance(parts, dict) or set(parts) != set(PARTS):
+    for table, refs in files.items():
+        if layout == VERSION:
+            sizes[table] = _part_bytes(refs, table + ".json")
+            continue
+        if not isinstance(refs, dict) or set(refs) != set(PARTS):
             raise ValueError("Incomplete registry manifest")
         sizes[table] = sum(
-            ref["bytes"]
-            for ref in parts.values()
-            if isinstance(ref, dict) and type(ref.get("bytes")) is int
+            _part_bytes(refs[part], path) for part, path in _part_paths(table).items()
         )
-    # Refuse an oversized registry before reading any of it.
-    check_table_bytes(sizes)
+    _check_table_bytes(sizes)
+    result: dict[str, Any] = {"schema_version": VERSION}
     for table in TABLES:
+        if layout == VERSION:
+            result[table] = _read_part(root, files[table])
+            continue
         rows: dict[str, Any] = {}
-        for part, expected in _part_paths(table).items():
-            held = json.loads(_read_part(root, files[table][part], expected))
+        for part in PARTS:
+            held = _read_part(root, files[table][part])
             if not isinstance(held, dict) or any(table_part(key) != part for key in held):
                 raise ValueError("Registry record is stored in the wrong part")
             rows.update(held)
@@ -405,22 +443,17 @@ def write_registry(
     entries: dict[str, dict[str, Any]] = {}
     contents = {}
     for table in TABLES:
-        split: dict[str, dict[str, Any]] = {part: {} for part in PARTS}
-        for key, row in value[table].items():
-            split[table_part(key)][key] = row
+        paths = _part_paths(table)
         entries[table] = {}
-        for part, path in _part_paths(table).items():
-            raw = canonical(split[part]) + b"\n"
-            if len(raw) > MAX_BYTES:
-                raise ValueError("Registry table part exceeds its byte budget")
+        for part, held, raw in _table_parts(value[table]):
             entries[table][part] = {
-                "path": path,
+                "path": paths[part],
                 "bytes": len(raw),
                 "sha256": hashlib.sha256(raw).hexdigest(),
             }
-            contents[path] = split[part]
-    check_table_bytes(
-        {table: sum(ref["bytes"] for ref in parts.values()) for table, parts in entries.items()}
+            contents[paths[part]] = held
+    _check_table_bytes(
+        {table: sum(ref["bytes"] for ref in refs.values()) for table, refs in entries.items()}
     )
     for path, rows in contents.items():
         atomic_json(root / path, rows)

@@ -21,6 +21,7 @@ from maimai_intelligence.registry import (
     collapse_repeated_observations,
     digest,
     empty,
+    official_captures,
     read_registry,
     select_transcription,
     table_part,
@@ -321,15 +322,17 @@ class RegistryTests(unittest.TestCase):
         oid, row = next(
             (oid, o) for oid, o in value["observations"].items() if o["field"] == "listing"
         )
-        for change in ("row", "run", "state"):
+        for change in ("row", "run", "state", "unknown"):
             damaged = deepcopy(value)
             if change == "row":
                 del damaged["observations"][oid]
             elif change == "run":
                 damaged["observations"][oid]["first_snapshot_id"] = second["snapshot_id"]
-            else:
+            elif change == "state":
                 damaged["observations"][oid]["value"] = "not_observed_in_latest_capture"
-            with self.subTest(change), self.assertRaisesRegex(ValueError, "Incomplete official"):
+            else:
+                damaged["observations"][oid]["value"] = "unknown"
+            with self.subTest(change), self.assertRaisesRegex(ValueError, "official chart listing"):
                 validate(damaged)
         damaged = deepcopy(value)
         damaged["observations"][oid]["first_snapshot_id"] = [row["first_snapshot_id"]]
@@ -420,6 +423,8 @@ class RegistryTests(unittest.TestCase):
                     self.assertFalse((root / name).exists())
                     with self.assertRaises(ValueError):
                         read_registry(root / "split")
+                    with self.assertRaises(ValueError):
+                        read_registry_document(root / "checkpoint.json")
 
     def test_damaged_split_registries_are_refused(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -459,6 +464,9 @@ class RegistryTests(unittest.TestCase):
                 "other path": lambda m, d: m["files"]["charts"][part].update(
                     path="../charts/0.json"
                 ),
+                "negative size": lambda m, d: m["files"]["charts"][part].update(bytes=-1),
+                "missing size": lambda m, d: m["files"]["charts"][part].update(bytes=None),
+                "other case": lambda m, d: (d / "charts").rename(d / "Charts"),
                 "wrong part": moved,
                 "dropped record": dropped,
                 "unknown layout": lambda m, d: m.update(schema_version="maimai-registry-split-2"),
@@ -493,6 +501,18 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(apply_snapshot(value, raw, source, {}), value)
         with self.assertRaisesRegex(ValueError, "different observation times"):
             admit(value, [official_row(sort="2")], decisions={})
+        with self.assertRaisesRegex(ValueError, "different observation times"):
+            admit(value, [official_row(sort="2")], when="2026-09-17T07:00:00+02:00", decisions={})
+        # Half a second later is later, although "." sorts before "Z" as text.
+        later, newest = admit(
+            value, [official_row(sort="2")], when="2026-09-17T05:00:00.500000+00:00", decisions={}
+        )
+        self.assertEqual(official_captures(later["sources"])["sega-jp"][-1], newest["snapshot_id"])
+        for damaged_time in (123, None, "2026-09-17T05:00:00"):
+            damaged = deepcopy(later)
+            damaged["sources"][newest["snapshot_id"]]["captured_at"] = damaged_time
+            with self.subTest(damaged_time), self.assertRaises(ValueError):
+                validate(damaged)
 
     def test_regional_labels_do_not_overwrite_or_imply_playability(self):
         value, _ = admit(empty(), [official_row(dx_lev_adv="8")])

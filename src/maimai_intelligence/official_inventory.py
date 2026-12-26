@@ -17,6 +17,7 @@ from .registry import (
     accept_mapping,
     admit_chart,
     admit_song,
+    capture_time,
     collapse_repeated_observations,
     digest,
     metadata_candidates,
@@ -168,9 +169,9 @@ def apply_snapshot(value, raw, source, decisions, *, count_review=None):
     ordinary, _ = parse(raw)
     previous = sorted(
         (s for s in result["sources"].values() if s.get("provider") == provider),
-        key=lambda s: s["captured_at"],
+        key=capture_time,
     )
-    if previous and source["captured_at"] < previous[-1]["captured_at"]:
+    if previous and capture_time(source) < capture_time(previous[-1]):
         raise ValueError("Cannot replace regional current listing with an older observation")
     if (
         previous
@@ -184,7 +185,7 @@ def apply_snapshot(value, raw, source, decisions, *, count_review=None):
     if sid in result["sources"]:
         # Same bytes are the same observation; do not make old content appear newer.
         return validate(result)
-    if previous and source["captured_at"] == previous[-1]["captured_at"]:
+    if previous and capture_time(source) == capture_time(previous[-1]):
         raise ValueError("Different official captures need different observation times")
     result["sources"][sid] = source
     if count_review:
