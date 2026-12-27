@@ -13,7 +13,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 
-from .catalog_loading import MAX_CATALOG_BYTES
+from .catalog_loading import MAX_CATALOG_BYTES, REGIONAL_FIELDS, REGIONAL_METADATA_FIELDS
 from .mai_notes import validate_links
 from .provider_mapping import integration_catalog, validate_mapping
 from .serialization import MAX_BYTES, canonical
@@ -94,9 +94,51 @@ def validate_catalog_reference(entry: dict[str, Any]) -> None:
             raise ValueError("Invalid integration catalog reference")
 
 
+def published_catalog(data: dict[str, Any]) -> dict[str, Any]:
+    """Leave per-chart capture provenance out of a new full catalog.
+
+    The browser index never carried these fields. The accepted registry and the
+    prepared package keep them; the catalog's own `sources` still lists every capture.
+    Catalogs already published are decoded as they are, never passed through here.
+    """
+    if data.get("schema_version") != "maimai-browser-catalog-2":
+        return data
+    result = {
+        **data,
+        "catalog": [
+            {
+                **{key: value for key, value in chart.items() if key != "transcription"},
+                "regional": {
+                    region: {
+                        **{key: value for key, value in entry.items() if key in REGIONAL_FIELDS},
+                        "metadata": {
+                            key: value
+                            for key, value in (entry.get("metadata") or {}).items()
+                            if key in REGIONAL_METADATA_FIELDS
+                        },
+                    }
+                    for region, entry in chart.get("regional", {}).items()
+                },
+            }
+            for chart in data["catalog"]
+        ],
+    }
+    if "provider_mapping" in data:
+        mapping = data["provider_mapping"]
+        result["provider_mapping"] = {
+            **mapping,
+            "charts": {
+                key: {field: value for field, value in row.items() if field != "snapshot_id"}
+                for key, row in mapping.get("charts", {}).items()
+            },
+        }
+    return result
+
+
 def prepare_catalog_document(data: dict[str, Any], version: str) -> CatalogDocument:
     """Take ownership of prepared data and calculate each public encoding once."""
     _validate_catalog(data)
+    data = published_catalog(data)
     raw = canonical(data)
     if len(raw) > MAX_CATALOG_BYTES:
         raise ValueError("Full research catalog exceeds 64 MiB")
