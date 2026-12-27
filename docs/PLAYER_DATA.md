@@ -115,8 +115,14 @@ It preserves the browser's measurement normalization, coverage requirements, pat
 Full retained public catalogs allow 64 MiB and are published in verified 8 MiB
 parts. The browser startup index retains its separate 32 MiB bound and carries
 only the provider fields needed for exact personal matching. Complete provider
-metadata stays in the integration artifact. The reviewed 6,959-chart release
-produces an approximately 17.1 MiB startup index and 17.5 MiB integration artifact.
+metadata stays in the integration artifact. New full catalogs omit the capture
+provenance once repeated for every chart: regional snapshot IDs, observation times,
+image names and title readings, the selected transcription record, and provider
+snapshot IDs. The browser index never carried them, and title readings remain in
+chart aliases. The accepted registry and prepared package keep the full record;
+catalogs already published keep their exact bytes. Do not raise the 64 MiB limit
+alone: deployed readers accept at most eight 8 MiB parts. The reviewed
+6,959-chart release produces an approximately 17.1 MiB startup index and 17.5 MiB integration artifact.
 
 ## Navigation and handoff
 
