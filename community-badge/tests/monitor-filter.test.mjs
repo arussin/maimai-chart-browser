@@ -2,7 +2,7 @@
 import {automationExclusions} from '../traffic-policy.mjs';
 import {networkExclusions} from '../traffic-networks.mjs';
 import test from 'node:test';
-const accepts = (f, ua, asn='701') => f.AND.every(c => c.clientAsn_neq !== undefined ? asn !== c.clientAsn_neq : c.userAgent_neq !== undefined ? ua !== c.userAgent_neq : !new RegExp('^' + c.userAgent_notlike.split('%').map(RegExp.escape).join('.*') + '$').test(ua));
+const accepts = (f, ua, action='') => f.AND.every(c => c.securityAction_neq !== undefined ? action !== c.securityAction_neq : c.userAgent_neq !== undefined ? ua !== c.userAgent_neq : !new RegExp('^' + c.userAgent_notlike.split('%').map(RegExp.escape).join('.*') + '$').test(ua));
 
 import assert from 'node:assert/strict';
 import {queryBody,monthPeriod,parseAnalytics,validSnapshot} from '../analytics.mjs';
@@ -18,14 +18,14 @@ const rows=[
  ['maimai.party','eyeball',local,'US',1000],
  ['maimai.party','eyeball','ordinary browser','JP',90],
  ['maimai.party','eyeball','ordinary browser','US',60],
- ['maimai.party','eyeball','ordinary browser','HK',9000,'132203'],
+ ['maimai.party','eyeball','ordinary browser','HK',9000,'skip'],
  ['maimai.party','eyeball','OtherBot/1.0','SG',10],
  ['maimai.party','eyeball',native+' altered','CA',9],
  ['other.maimai.party','eyeball','ordinary browser','US',800],
  ['maimai.party','healthcheck','other','US',500],
 ];
 function responseFor(f) {
- const accepted=rows.filter(([host,source,ua,,,asn])=>host===f.clientRequestHTTPHost && source===f.requestSource && accepts(f,ua,asn));
+ const accepted=rows.filter(([host,source,ua,,,action])=>host===f.clientRequestHTTPHost && source===f.requestSource && accepts(f,ua,action));
  const countries=new Map();for(const row of accepted)countries.set(row[3],(countries.get(row[3])||0)+row[4]);
  return {data:{viewer:{zones:[{total:[{sum:{visits:accepted.reduce((n,r)=>n+r[4],0)},avg:{sampleInterval:1}}],
  regions:[...countries].map(([countryName,visits])=>({dimensions:{countryName},sum:{visits},avg:{sampleInterval:1}}))}]}}};
