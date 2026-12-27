@@ -12,6 +12,7 @@ import type {
   OAuthProvider,
 } from './player-session-contracts';
 import { importTime, errorMessage, isAbort } from './player-session-contracts';
+import { alignTomomaiCharts } from './import-align';
 import { importFailure } from './import-failure';
 import { importErrorMessage } from './import-error-message';
 import type { Failure } from '../usage-contract';
@@ -290,6 +291,15 @@ export class ImportCoordinator {
           'snapshot_changed',
           'normalize',
         );
+    }
+    if (data.player.provider === 'tomomai' && previous?.player.key === data.player.key) {
+      const saved = previous,
+        incoming = data;
+      data = await diagnosticStep(
+        () => alignTomomaiCharts(core, saved, incoming),
+        'normalization',
+        'reconcile',
+      );
     }
     const next =
       previous?.player.key === data.player.key

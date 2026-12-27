@@ -1,0 +1,18 @@
+{
+  "date": "2026-12-27",
+  "reviewer": "Claude",
+  "method": "AI contextual translation review; not native-speaker certification.",
+  "locales": [
+    "en",
+    "zh-Hans",
+    "ko",
+    "ja",
+    "id"
+  ],
+  "scope": "The Tomomai file dialog now uses the existing reviewed sentence \"Choose a JSON export.\"; the unused \"Choose a saved API response (JSON).\" entry is removed. The Tomomai section of all five import help files is rewritten for its own JSON download and its moved API address.",
+  "notes": [
+    "Tab and button names follow Tomomai's own published translations at d68dc0fc: Developer / Export Snapshot as JSON (English and Korean), 開発者 / スナップショットをJSONでエクスポート (Japanese), 开发者 / 导出记录为 JSON (Simplified Chinese). Tomomai has no Indonesian interface, so the English names are kept.",
+    "Statements about partial Best 50 responses, recent observations, permissions and the absent API-key field keep their earlier meaning.",
+    "Utage uses the wording already found in each language's interface where one exists."
+  ]
+}

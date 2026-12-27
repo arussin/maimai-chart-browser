@@ -93,7 +93,7 @@ const normalized = (value: string) => value.normalize('NFC').trim().replace(/\s+
 export function titleIdentity(value: string): string {
   return normalized(value) || value.normalize('NFC');
 }
-function exactIdentity(chart: MatchChart): string | null {
+export function exactIdentity(chart: MatchChart): string | null {
   const title = titleIdentity(chart.title),
     artist = normalized(chart.artist);
   if (
@@ -107,29 +107,53 @@ function exactIdentity(chart: MatchChart): string | null {
 }
 
 /**
+ * Tomomai spells some official names with other character widths ("!" for "！",
+ * "~" for "～", "Ⅱ" as "II"). Fold only those compatibility forms; case,
+ * punctuation and wording still have to agree, and a blank title never folds.
+ */
+function widthIdentity(chart: MatchChart): string | null {
+  const title = normalized(chart.title.normalize('NFKC'));
+  return title ? exactIdentity({ ...chart, title, artist: chart.artist.normalize('NFKC') }) : null;
+}
+
+/**
  * Exact source metadata only: titles, aliases and numeric IDs alone never match.
  * Adapters without an artist need a documented authoritative metadata supplement.
  * Ambiguous identities on either side stay retained in the dataset, unmatched.
+ * Tomomai charts left over get a second pass that also ignores character width.
  */
 export function exactFileChartIndex(
   catalog: readonly CatalogMatchChart[],
   charts: Readonly<Record<string, PlayerChart>>,
 ): Map<string, string[]> {
-  const canonical = new Map<string, string | null>(),
-    incoming = new Map<string, string | null>(),
-    result = new Map<string, string[]>();
-  for (const chart of catalog) {
-    if (chart.variant_id !== undefined && chart.variant_id !== 'ordinary') continue;
-    const identity = exactIdentity(chart);
-    if (identity) canonical.set(identity, canonical.has(identity) ? null : chart.chart_id);
-  }
-  for (const [id, chart] of Object.entries(charts)) {
-    const identity = exactIdentity(chart);
-    if (identity) incoming.set(identity, incoming.has(identity) ? null : id);
-  }
-  for (const [identity, id] of incoming) {
-    const target = canonical.get(identity);
-    if (id && target) result.set(target, [id]);
-  }
+  const result = new Map<string, string[]>(),
+    matched = new Set<string>();
+  const match = (
+    identify: (chart: MatchChart) => string | null,
+    sources: [string, PlayerChart][],
+  ) => {
+    const canonical = new Map<string, string | null>(),
+      incoming = new Map<string, string | null>();
+    for (const chart of catalog) {
+      if (chart.variant_id !== undefined && chart.variant_id !== 'ordinary') continue;
+      const identity = identify(chart);
+      if (identity) canonical.set(identity, canonical.has(identity) ? null : chart.chart_id);
+    }
+    for (const [id, chart] of sources) {
+      const identity = identify(chart);
+      if (identity) incoming.set(identity, incoming.has(identity) ? null : id);
+    }
+    for (const [identity, id] of incoming) {
+      const target = canonical.get(identity);
+      if (!id || !target || matched.has(id) || result.has(target)) continue;
+      result.set(target, [id]);
+      matched.add(id);
+    }
+  };
+  const sources = Object.entries(charts);
+  match(exactIdentity, sources);
+  // Matched charts stay in this pass so that a near-duplicate remains ambiguous.
+  const tomomai = sources.filter(([id]) => id.startsWith('tomomai:'));
+  if (tomomai.some(([id]) => !matched.has(id))) match(widthIdentity, tomomai);
   return result;
 }

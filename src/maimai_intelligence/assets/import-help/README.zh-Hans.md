@@ -104,11 +104,12 @@ Party 使用 Kamaitachi 的公开 API，无需密码或 API 密钥。此方式�
 
 ## Tomomai
 
-1. 此方式面向高级用户，使用 API 响应。请按 Tomomai 文档在 **Settings → Developer** 中设置个人密钥，并使用自己信任的 API 客户端。Party 没有 API 密钥输入框。
-2. 在你使用的 Tomomai 部署上请求 `GET /api/v1/snapshots/latest?region=<region>`，仅保存成功响应的 JSON 正文。密钥需要文档指定的快照元数据和歌曲读取权限。参见[个人密钥指南](https://github.com/shedaniel/tomomai/blob/ee29589979ed37eb0203ab00781d5e70c984ccb2/apps/main/content/developer/guides/api-keys.mdx)。
-3. 在 Party 中展开 Tomomai，填写账号标签和对应的区域，再选择 JSON 文件。
+1. 登录 Tomomai，打开自己的 maimai DX 资料页。在 **开发者** 标签页中选择 **导出记录为 JSON**，即可保存 `snapshot-<id>.json`。
+2. 在 Party 中展开 Tomomai，填写账号标签，选择与该快照相同的区域，再选择 JSON 文件。
 
-B50 响应只包含部分成绩。仅含最近记录的响应会作为成绩记录保留，不会成为 PB，也不会增加游玩次数；一页数据不代表完整历史。目前尚未确认有普通的成绩 JSON 下载按钮。不支持图片和网络请求归档。
+如果使用 Tomomai 的 API，请保存 `GET /api/v1/games/maimai/snapshots/latest?region=<region>` 成功响应的 JSON 正文。密钥需要快照元数据和歌曲读取权限，参见[个人密钥指南](https://github.com/shedaniel/tomomai/blob/d68dc0fc0aa2420ad793ce02f4609e6e37ff364a/apps/main/content/developer/guides/api-keys.mdx)。旧地址 `/api/v1/snapshots/latest` 现在只会返回错误。Party 没有 API 密钥输入框。
+
+下载的文件只包含该快照中的成绩；如需更新的成绩，请先更新 Tomomai。B50 的 API 响应只包含部分成绩。仅含最近记录的响应会作为成绩记录保留，不会成为 PB，也不会增加游玩次数；一页数据不代表完整历史。宴谱面成绩不会导入。不支持图片和网络请求归档。
 
 <a id="jietng"></a>
 

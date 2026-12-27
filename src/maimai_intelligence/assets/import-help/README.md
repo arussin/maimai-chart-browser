@@ -104,11 +104,12 @@ If you exported the analyzer's DXRating format, use DXRating below. B15/B35 is o
 
 ## Tomomai
 
-1. This is an advanced API-response method. Use Tomomai's documented **Settings → Developer** personal-key setup and your own trusted API client. Party has no API-key field.
-2. Save only the successful JSON body from `GET /api/v1/snapshots/latest?region=<region>` on your Tomomai deployment. The key needs the documented snapshot metadata and song-read permissions. See the [personal-key guide](https://github.com/shedaniel/tomomai/blob/ee29589979ed37eb0203ab00781d5e70c984ccb2/apps/main/content/developer/guides/api-keys.mdx).
-3. Open Tomomai in Party. Enter your account label and matching region, then choose the JSON file.
+1. Sign in to Tomomai and open your own maimai DX profile. Choose the **Developer** tab, then **Export Snapshot as JSON**. It saves `snapshot-<id>.json`.
+2. Open Tomomai in Party. Enter your account label and the same region as the snapshot, then choose the JSON file.
 
-B50 responses are partial. Recent-only responses remain observations, not PBs or counted plays; one page is not full history. No ordinary score-JSON download button has been verified. Images and network archives are unsupported.
+If you use Tomomai's API instead, save the JSON body of a successful `GET /api/v1/games/maimai/snapshots/latest?region=<region>` response. The key needs the snapshot metadata and song-read permissions; see the [personal-key guide](https://github.com/shedaniel/tomomai/blob/d68dc0fc0aa2420ad793ce02f4609e6e37ff364a/apps/main/content/developer/guides/api-keys.mdx). The older `/api/v1/snapshots/latest` address now returns only an error. Party has no API-key field.
+
+The download holds the scores in that one snapshot, so update Tomomai first if you want newer results. B50 API responses are partial. Recent-only responses remain observations, not PBs or counted plays; one page is not full history. Utage scores are left out. Images and network archives are unsupported.
 
 <a id="jietng"></a>
 
