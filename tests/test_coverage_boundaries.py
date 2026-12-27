@@ -438,10 +438,25 @@ class CoverageBoundaryTests(unittest.TestCase):
         path = self.root / "aggregate.json"
         path.write_bytes(canonical(value))
         with (
-            patch("maimai_intelligence.coverage_store.MAX_BYTES", 256),
+            patch("maimai_intelligence.registry.MAX_TABLE_BYTES", 256),
             self.assertRaisesRegex(ValueError, "table exceeds"),
         ):
             read_registry_document(path)
+
+    def test_checkpoint_file_references_are_bounded_before_reading(self):
+        from maimai_intelligence import coverage_store
+
+        value, result, run, cache = self._batch()
+        identifier = commit_checkpoint(cache, value, result, run, "policy")["checkpoint"]
+        path = cache / "checkpoints" / identifier
+        manifest = read_json(path / "complete.json")
+        coverage_store._validate_staged(cache, path, manifest)
+        audit = manifest["files"]["coverage-audit.json"]
+        for size in (-2, 0, True, None, "10", coverage_store.MAX_BYTES + 1):
+            damaged = deepcopy(manifest)
+            damaged["files"]["coverage-audit.json"] = {**audit, "bytes": size}
+            with self.subTest(size), self.assertRaisesRegex(ValueError, "file reference"):
+                coverage_store._validate_staged(cache, path, damaged)
 
     def test_staged_corruption_never_gets_a_completion_record(self):
         value, result, run, cache = self._batch()

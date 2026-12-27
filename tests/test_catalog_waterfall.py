@@ -146,7 +146,11 @@ class WaterfallTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.value, self.legacy, self.package = fixture(self.root)
-        self.value, _ = admit(self.value, [official_row("Future Song", "Future Artist")])
+        self.value, _ = admit(
+            self.value,
+            [official_row("Future Song", "Future Artist")],
+            when="2026-09-17T06:00:00Z",
+        )
         projection = project_registry(self.value, self.legacy)
         self.future = [c for c in projection["catalog"] if c["title"] == "Future Song"]
         self.manifest = manifest(self.future)
