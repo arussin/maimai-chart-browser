@@ -38,6 +38,7 @@ interface ExportPorts {
     | undefined;
   jacketURL(chart: PlayerChart): string | undefined | Promise<string | undefined>;
   jacketFallbackURL?(chart: PlayerChart): string | undefined | Promise<string | undefined>;
+  prepareJackets?(charts: readonly PlayerChart[]): void;
   versionLogo(name: string): HTMLElement | undefined;
   versionLogoURL?(version: string): string | undefined;
   artworkURL?(key: string): string | undefined;
@@ -159,7 +160,7 @@ export function createScoreExporter(ports: ExportPorts) {
       i18n.text(status, '');
     };
     async function render(
-      create: (fallback: () => void) => Promise<HTMLCanvasElement>,
+      create: (fallback: () => void, smallerCover: () => void) => Promise<HTMLCanvasElement>,
       filename: string,
     ) {
       invalidate();
@@ -170,14 +171,20 @@ export function createScoreExporter(ports: ExportPorts) {
       const operation = beginDiagnostic(ports.diagnose, 'image_export', kind, 'manual');
       rendering = operation;
       let fallback = false,
+        smallerCover = false,
         failure: Reason = 'unknown';
       operation.stage('canvas');
       const current = () =>
         ticket === generation && dialog.open && ports.dataset()?.revision === dataset.revision;
       try {
-        const canvas = await create(() => {
-          fallback = true;
-        });
+        const canvas = await create(
+          () => {
+            fallback = true;
+          },
+          () => {
+            smallerCover = true;
+          },
+        );
         if (!current()) {
           operation.finish('superseded');
           return;
@@ -208,7 +215,15 @@ export function createScoreExporter(ports: ExportPorts) {
         download.download = filename;
         preview.hidden = download.hidden = false;
         if (support) support.hidden = supportPromptsDismissed(document);
-        i18n.text(status, 'Image ready. Download it or save the preview.');
+        // The larger cover did not arrive, or the script that knows whether there is one
+        // did not: creating the image again may bring it. Other missing artwork is
+        // recorded below and not announced.
+        if (smallerCover)
+          i18n.text(
+            status,
+            'Image ready, but the cover art may not be at full size. Create the image again to try for a sharper cover.',
+          );
+        else i18n.text(status, 'Image ready. Download it or save the preview.');
         download.focus({ preventScroll: true });
         ports.usage('score_export_completed', kind);
         operation.finish(fallback ? 'degraded' : 'success', fallback ? 'artwork_failed' : 'none');
@@ -407,15 +422,19 @@ export function createScoreExporter(ports: ExportPorts) {
     ui.generate.onclick = () => {
       const selectedInput = { ...input };
       void ui.render(
-        async (artworkFallback) => {
+        async (artworkFallback, jacketUpgradeFallback) => {
           const renderer = await loadRenderer();
           return renderer.renderAchievement(document, selectedInput, {
             translate,
             jacketURL: ports.jacketURL,
             jacketFallbackURL: ports.jacketFallbackURL,
+            // One cover, ten seconds: worth starting its resolver early. A Best 50
+            // keeps its five seconds for the thumbnails and asks for the resolver after.
+            prepareJackets: ports.prepareJackets,
             versionLogoURL: ports.versionLogoURL,
             artworkURL: ports.artworkURL,
             artworkFallback,
+            jacketUpgradeFallback,
           });
         },
         'maimai-' +

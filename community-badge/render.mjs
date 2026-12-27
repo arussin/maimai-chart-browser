@@ -85,7 +85,13 @@ export function renderBadge(snapshot, state, assets) {
   const footerWidth = width(footer, 24, a);
   return '<svg xmlns="http://www.w3.org/2000/svg" width="854" height="188" viewBox="20 155 2135 470" role="img" aria-labelledby="title description">' +
     '<title id="title">' + xml(title) + '</title><desc id="description">' + xml(details) + '</desc>' +
+    // artwork/card.jpg is the template's visible region on white (ARTWORK.md). The white card is drawn
+    // as it always was and alone forms the badge's edge. The picture lies on it, clipped two units inside
+    // the card with a wider corner, so the picture's edge never falls on the card's: two soft edges on one
+    // line show as a fringe on a dark page. A mask over card and picture is no substitute, because WebKit
+    // draws a mask coarsely when the badge is an <img>. What the clip hides is near white in the picture.
+    '<clipPath id="card"><rect x="22" y="157" width="2131" height="466" rx="54"/></clipPath>' +
     '<rect x="20" y="155" width="2135" height="470" rx="28" fill="#fff"/>' +
-    '<image x="0" y="0" width="2172" height="724" href="data:image/png;base64,' + assets.artwork + '"/>' +
+    '<image clip-path="url(#card)" x="20" y="155" width="2135" height="470" href="data:image/jpeg;base64,' + assets.artwork + '"/>' +
     main + rows + lettering(footer, Math.max(100, (2172 - footerWidth) / 2), 610, 24, '#64748b', a, 1980) + '</svg>';
 }

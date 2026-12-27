@@ -376,6 +376,12 @@ def offer(data):
             )
             for is_new, slots in ((False, 35), (True, 15))
         )
+    # A tracker's own Best 50 carries each chart's rating, so their total is the
+    # profile rating. Nothing is reconstructed from Japan/international versions.
+    if snap and "best50" in snap:
+        rating = sum(
+            data["records"][ref]["rate"] for ref in snap["best50"]["old"] + snap["best50"]["new"]
+        )
     sessions = {c["sessionID"] for c in data["captures"].values() if c["sessionID"]}
     return {
         "format": FORMAT,

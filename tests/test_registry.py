@@ -13,13 +13,18 @@ from maimai_intelligence.provider_mapping import integration_catalog, validate_m
 from maimai_intelligence.public_matching import ComparisonIndex
 from maimai_intelligence.public_release import build_public_release
 from maimai_intelligence.registry import (
+    PARTS,
+    TABLES,
     accept_mapping,
     analysis_fingerprint,
     bootstrap,
+    collapse_repeated_observations,
     digest,
     empty,
+    official_captures,
     read_registry,
     select_transcription,
+    table_part,
     validate,
     write_registry,
 )
@@ -211,6 +216,269 @@ class RegistryTests(unittest.TestCase):
             self.assertEqual(anima["regional"]["JP"]["listing"], "not_observed_in_latest_capture")
             self.assertGreater(len(changed["observations"]), len(value["observations"]))
 
+    def test_unchanged_official_observations_are_stored_once_with_their_first_capture(self):
+        kept, other = official_row(), official_row("ANiMA", "xi", version="26503")
+        value, first = admit(empty(), [kept, other], when="2026-09-17T05:00:00Z")
+        rows = len(value["observations"])
+        # A new listing order changes every locator, but none of the observed values.
+        value, second = admit(value, [other, kept], when="2026-10-01T00:00:00Z", decisions={})
+        value, third = admit(
+            value,
+            [official_row(dx_lev_mas="14+"), other],
+            when="2026-11-01T00:00:00Z",
+            decisions={},
+        )
+        self.assertEqual(len(value["observations"]), rows + 1)
+        levels = [
+            o
+            for o in value["observations"].values()
+            if o["field"] == "level" and o["value"].startswith("14")
+        ]
+        runs = {(o["value"], o.get("first_snapshot_id"), o["snapshot_id"]) for o in levels}
+        self.assertEqual(
+            runs,
+            {
+                ("14", first["snapshot_id"], third["snapshot_id"]),  # ANiMA, never changed
+                ("14", first["snapshot_id"], second["snapshot_id"]),
+                ("14+", None, third["snapshot_id"]),
+            },
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            write_registry(value, Path(temp) / "registry")
+            self.assertEqual(read_registry(Path(temp) / "registry"), value)
+        again = deepcopy(value)
+        collapse_repeated_observations(again)
+        self.assertEqual(again, value)
+
+    def test_collapsing_previously_full_captures_does_not_change_the_catalog(self):
+        rows = [official_row(), official_row("ANiMA", "xi", version="26503")]
+        with patch("maimai_intelligence.official_inventory.collapse_repeated_observations"):
+            full, _ = admit(empty(), rows, when="2026-09-17T05:00:00Z")
+            full, _ = admit(full, rows[:1], when="2026-10-01T00:00:00Z", decisions={})
+            full, _ = admit(full, rows[::-1], when="2026-11-01T00:00:00Z", decisions={})
+        collapsed = deepcopy(full)
+        collapse_repeated_observations(collapsed)
+        validate(collapsed)
+        self.assertLess(len(collapsed["observations"]), len(full["observations"]))
+        before, after = project_registry(full, {}), project_registry(collapsed, {})
+        before["registry"].pop("sha256")
+        after["registry"].pop("sha256")
+        self.assertEqual(before, after)
+        # ANiMA was absent from the middle capture, so its two sightings stay separate.
+        anima = next(s for s, r in full["songs"].items() if r["metadata"]["title"] == "ANiMA")
+        sightings = [o for o in collapsed["observations"].values() if o["subject_id"] == anima]
+        self.assertEqual(len(sightings), 2)
+        self.assertTrue(all("first_snapshot_id" not in o for o in sightings))
+
+    def test_a_collapsed_capture_must_still_account_for_every_row(self):
+        value, first = admit(empty(), [official_row()], when="2026-09-17T05:00:00Z")
+        value, second = admit(
+            value, [official_row(sort="2")], when="2026-10-01T00:00:00Z", decisions={}
+        )
+        value, foreign = admit(
+            value,
+            [official_row()],
+            region="INTL",
+            decisions={
+                assertion(official_row()): {
+                    "action": "link",
+                    "song_id": next(iter(value["songs"])),
+                    "evidence": "Authored regional fixture",
+                }
+            },
+        )
+        oid = next(
+            oid
+            for oid, o in value["observations"].items()
+            if o["field"] == "level" and o.get("first_snapshot_id") == first["snapshot_id"]
+        )
+        for change in ("run", "row"):
+            damaged = deepcopy(value)
+            if change == "run":
+                del damaged["observations"][oid]["first_snapshot_id"]
+            else:
+                del damaged["observations"][oid]
+            with self.assertRaisesRegex(ValueError, "Incomplete"):
+                validate(damaged)
+        for bad in (second["snapshot_id"], foreign["snapshot_id"], "sega-jp:unknown"):
+            damaged = deepcopy(value)
+            damaged["observations"][oid]["first_snapshot_id"] = bad
+            with self.assertRaisesRegex(ValueError, "Invalid official observation run"):
+                validate(damaged)
+
+    def test_overlapping_runs_and_missing_listings_are_refused(self):
+        value, _ = admit(empty(), [official_row()], when="2026-09-17T05:00:00Z")
+        value, second = admit(
+            value, [official_row(sort="2")], when="2026-10-01T00:00:00Z", decisions={}
+        )
+        value, _ = admit(
+            value, [official_row(dx_lev_mas="14+")], when="2026-11-01T00:00:00Z", decisions={}
+        )
+        overlapping = deepcopy(value)
+        raised = next(o for o in overlapping["observations"].values() if o["value"] == "14+")
+        raised["first_snapshot_id"] = second["snapshot_id"]
+        with self.assertRaisesRegex(ValueError, "Overlapping"):
+            validate(overlapping)
+        oid, row = next(
+            (oid, o) for oid, o in value["observations"].items() if o["field"] == "listing"
+        )
+        for change in ("row", "run", "state", "unknown"):
+            damaged = deepcopy(value)
+            if change == "row":
+                del damaged["observations"][oid]
+            elif change == "run":
+                damaged["observations"][oid]["first_snapshot_id"] = second["snapshot_id"]
+            elif change == "state":
+                damaged["observations"][oid]["value"] = "not_observed_in_latest_capture"
+            else:
+                damaged["observations"][oid]["value"] = "unknown"
+            with self.subTest(change), self.assertRaisesRegex(ValueError, "official chart listing"):
+                validate(damaged)
+        damaged = deepcopy(value)
+        damaged["observations"][oid]["first_snapshot_id"] = [row["first_snapshot_id"]]
+        with self.assertRaisesRegex(ValueError, "Invalid official observation run"):
+            validate(damaged)
+
+    def test_tables_are_split_and_earlier_single_files_still_read(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            value, _, _ = fixture(root / "fixture")
+            flat, files = root / "flat", {}
+            flat.mkdir()
+            for table in TABLES:
+                raw = canonical(value[table]) + b"\n"
+                (flat / (table + ".json")).write_bytes(raw)
+                files[table] = {
+                    "path": table + ".json",
+                    "bytes": len(raw),
+                    "sha256": hashlib.sha256(raw).hexdigest(),
+                }
+            (flat / "manifest.json").write_bytes(
+                canonical({"schema_version": "maimai-registry-1", "files": files})
+            )
+            earlier = read_registry(flat)
+            self.assertEqual(earlier, value)
+            write_registry(earlier, root / "split")
+            split = read_registry(root / "split")
+            self.assertEqual(digest(split), digest(value))
+            for table in TABLES:
+                self.assertEqual(list(split[table]), list(earlier[table]))
+            self.assertEqual(
+                canonical(project_registry(split, {})), canonical(project_registry(earlier, {}))
+            )
+            stored = {
+                p.relative_to(root / "split").as_posix(): p.read_bytes()
+                for p in (root / "split").rglob("*.json")
+            }
+            self.assertEqual(
+                set(stored),
+                {"manifest.json"} | {f"{t}/{part}.json" for t in TABLES for part in PARTS},
+            )
+            # One added record rewrites only its own part and the manifest.
+            changed = deepcopy(value)
+            source = next(iter(changed["sources"]))
+            chart = next(iter(changed["charts"]))
+            accept_mapping(
+                changed,
+                provider="kamaitachi",
+                provider_id="synthetic-split",
+                subject_id=chart,
+                snapshot_id=source,
+                evidence="Authored split fixture",
+            )
+            write_registry(changed, root / "changed")
+            part = table_part(digest(["kamaitachi", "maimaidx", "synthetic-split"]))
+            self.assertEqual(
+                {
+                    name
+                    for name, raw in stored.items()
+                    if (root / "changed" / name).read_bytes() != raw
+                },
+                {"manifest.json", f"mappings/{part}.json"},
+            )
+
+    def test_a_table_may_outgrow_one_file_within_its_own_limits(self):
+        from maimai_intelligence.coverage_store import read_registry_document
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            value, _, _ = fixture(root / "fixture")
+            table = max(len(canonical(value[t])) for t in TABLES)
+            write_registry(value, root / "measured")
+            parts = max(p.stat().st_size for p in (root / "measured").rglob("?.json"))
+            self.assertLess(parts, table)
+            with patch("maimai_intelligence.registry.MAX_BYTES", parts):
+                write_registry(value, root / "split")
+                self.assertEqual(read_registry(root / "split"), value)
+                (root / "checkpoint.json").write_bytes(canonical(value))
+                self.assertEqual(read_registry_document(root / "checkpoint.json"), value)
+            for name, limit, message in (
+                ("MAX_BYTES", parts - 1, "part exceeds"),
+                ("MAX_TABLE_BYTES", table - 1, "table exceeds"),
+                ("MAX_REGISTRY_BYTES", table, "total byte budget"),
+            ):
+                with self.subTest(name), patch("maimai_intelligence.registry." + name, limit):
+                    with self.assertRaisesRegex(ValueError, message):
+                        write_registry(value, root / name)
+                    self.assertFalse((root / name).exists())
+                    with self.assertRaises(ValueError):
+                        read_registry(root / "split")
+                    with self.assertRaises(ValueError):
+                        read_registry_document(root / "checkpoint.json")
+
+    def test_damaged_split_registries_are_refused(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            value, _, _ = fixture(root / "fixture")
+            key = next(iter(value["charts"]))
+            part = table_part(key)
+            other = next(p for p in PARTS if p != part)
+
+            def rebind(manifest, directory, name):
+                raw = (directory / f"charts/{name}.json").read_bytes()
+                manifest["files"]["charts"][name].update(
+                    bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest()
+                )
+
+            def moved(manifest, directory):
+                rows = {
+                    n: json.loads((directory / f"charts/{n}.json").read_bytes())
+                    for n in (part, other)
+                }
+                rows[other][key] = rows[part].pop(key)
+                for name, held in rows.items():
+                    (directory / f"charts/{name}.json").write_bytes(canonical(held))
+                    rebind(manifest, directory, name)
+
+            def dropped(manifest, directory):
+                rows = json.loads((directory / f"charts/{part}.json").read_bytes())
+                del rows[key]
+                (directory / f"charts/{part}.json").write_bytes(canonical(rows))
+                rebind(manifest, directory, part)
+
+            cases = {
+                "changed bytes": lambda m, d: (d / f"charts/{part}.json").write_bytes(b"{}"),
+                "missing file": lambda m, d: (d / f"charts/{part}.json").unlink(),
+                "missing part": lambda m, d: m["files"]["charts"].pop(part),
+                "missing table": lambda m, d: m["files"].pop("charts"),
+                "other path": lambda m, d: m["files"]["charts"][part].update(
+                    path="../charts/0.json"
+                ),
+                "negative size": lambda m, d: m["files"]["charts"][part].update(bytes=-1),
+                "missing size": lambda m, d: m["files"]["charts"][part].update(bytes=None),
+                "other case": lambda m, d: (d / "charts").rename(d / "Charts"),
+                "wrong part": moved,
+                "dropped record": dropped,
+                "unknown layout": lambda m, d: m.update(schema_version="maimai-registry-split-2"),
+            }
+            for number, (name, damage) in enumerate(cases.items()):
+                directory = write_registry(value, root / str(number))
+                manifest = json.loads((directory / "manifest.json").read_bytes())
+                damage(manifest, directory)
+                (directory / "manifest.json").write_bytes(canonical(manifest))
+                with self.subTest(name), self.assertRaises((ValueError, FileNotFoundError)):
+                    read_registry(directory)
+
     def test_required_capture_is_atomic_and_new_identity_needs_review(self):
         raw = canonical([official_row()])
         value, source = admit(empty(), [official_row()])
@@ -229,6 +497,22 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(value, original)
         with self.assertRaises(ValueError):
             apply_snapshot(value, raw + b" ", source, {})
+        # The same capture may be applied again; another one needs its own time.
+        self.assertEqual(apply_snapshot(value, raw, source, {}), value)
+        with self.assertRaisesRegex(ValueError, "different observation times"):
+            admit(value, [official_row(sort="2")], decisions={})
+        with self.assertRaisesRegex(ValueError, "different observation times"):
+            admit(value, [official_row(sort="2")], when="2026-09-17T07:00:00+02:00", decisions={})
+        # Half a second later is later, although "." sorts before "Z" as text.
+        later, newest = admit(
+            value, [official_row(sort="2")], when="2026-09-17T05:00:00.500000+00:00", decisions={}
+        )
+        self.assertEqual(official_captures(later["sources"])["sega-jp"][-1], newest["snapshot_id"])
+        for damaged_time in (123, None, "2026-09-17T05:00:00"):
+            damaged = deepcopy(later)
+            damaged["sources"][newest["snapshot_id"]]["captured_at"] = damaged_time
+            with self.subTest(damaged_time), self.assertRaises(ValueError):
+                validate(damaged)
 
     def test_regional_labels_do_not_overwrite_or_imply_playability(self):
         value, _ = admit(empty(), [official_row(dx_lev_adv="8")])

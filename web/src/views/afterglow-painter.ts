@@ -794,7 +794,7 @@ export function paintAfterglowAchievement(
       : null;
   const ratingCaption = playerRating
     ? t(
-        playerRating.source === 'maishift'
+        playerRating.source === 'maishift' || playerRating.source === 'provider'
           ? 'Current imported rating'
           : 'Current reconstructed rating',
       )

@@ -60,9 +60,16 @@ of every historical mapping.
 
 ## Storage and identity
 
-`registry/manifest.json` binds the exact bytes of six ordinary JSON tables:
+`registry/manifest.json` binds the exact bytes of six JSON tables:
 `songs`, `charts`, `observations`, `mappings`, `legacy-ids` and `sources`.
-Their schema is `maimai-registry-1`. Keep this directory under version control.
+Their schema is `maimai-registry-1`. New registries are stored split
+(`maimai-registry-split-1`): each table is 16 files, `TABLE/0.json` to
+`TABLE/f.json`, and a record belongs to the file named by the first hex digit of
+its key's SHA-256. Every file stays within 32 MiB, a table within 256 MiB and the
+registry within 512 MiB. The split changes storage only; the registry's records
+and digest are the same. Registries stored as one `TABLE.json` per table, such as
+the checked-in one, remain readable and are written split by the next update.
+Code from before the split refuses a split registry. Keep this directory under version control.
 It contains accepted metadata and provenance, not chart text or personal data.
 
 Song and chart IDs are opaque UUIDs minted once and retained. A chart identity
@@ -73,7 +80,18 @@ are proposals until an explicit, evidenced decision accepts them. Song redirects
 retain their history; merges require disjoint variants and explicit evidence.
 
 Each observation is bound to a source snapshot and region. Repeated identical
-capture bytes do not become a newer observation. A chart missing from a complete
+capture bytes do not become a newer observation. An official value that a newer
+capture repeats unchanged is stored once, on the newest capture, with
+`first_snapshot_id` naming the first capture of that unbroken run. A changed
+value, or one missing from a capture in between, keeps its own row. Every
+accepted capture must still account for all of its declared songs and chart
+slots, counting the runs that span it. Runs of one value may not overlap, and a
+chart, once observed in a region, needs a listing state in every later capture.
+The source-row hash and position are kept
+for the newest capture of a run only, since SEGA reorders its list; the retained
+raw capture holds the earlier ones. A registry whose captures are all stored in
+full remains valid, and is collapsed when the next changed capture is accepted.
+Code from before this rule refuses a collapsed registry as incomplete. A chart missing from a complete
 later capture becomes `not_observed_in_latest_capture`, without losing its
 identity or last positive metadata. `removed` and `announced` states require a
 separate notice source, effective date and evidence; absence alone cannot create

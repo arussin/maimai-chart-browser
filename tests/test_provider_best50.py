@@ -68,7 +68,7 @@ class ProviderBest50Tests(unittest.TestCase):
                 self.assertEqual(pbs[provider + ":cn:1"]["rate"], 999)
                 self.assertEqual(decoded["records"][snap["best50"]["old"][0]]["rate"], 0)
                 self.assertEqual(snap["best50"]["new"], [refs[2]])
-                self.assertIsNone(core.offer(decoded)["profile"]["rating"])
+                self.assertEqual(core.offer(decoded)["profile"]["rating"], 200)
                 self.assertEqual(core.offer(decoded)["pbCount"], 1)
                 self.assertEqual(core.offer(decoded)["playCount"], 0)
 

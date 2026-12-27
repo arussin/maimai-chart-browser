@@ -38,7 +38,8 @@ values precede International and unscoped values by default; the International
 checkbox changes value preference without filtering the inventory. A provider's
 song introduction version is not presented as a constant-investigation version.
 Every accepted observation records its source and timestamp; conflicting values
-remain reviewable. Repeated unchanged observations are deduplicated.
+remain reviewable. Repeated unchanged observations are deduplicated. SEGA's
+listing captures follow the [registry storage rule](REGISTRY_IMPLEMENTATION.md#storage-and-identity).
 
 ## Transcriptions and analysis
 

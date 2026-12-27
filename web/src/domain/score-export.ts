@@ -9,7 +9,7 @@ import type {
 /** Current imported profile total, independent from a chart's contribution or play-time total. */
 export interface ExportPlayerRating {
   value: number;
-  source: 'maishift' | 'reconstructed';
+  source: 'maishift' | 'provider' | 'reconstructed';
 }
 
 export interface VersionChoice {

@@ -1,0 +1,30 @@
+{
+  "date": "2026-12-14",
+  "reviewer": "Claude",
+  "method": "AI contextual translation review: drafted by the primary agent, then reviewed independently by a second agent against the whole score-export catalog, the other catalogs' wording for jacket, loading failures and uncertainty, and LOCALIZATION_TERMINOLOGY.md; that review's findings were checked by a third. Not native-speaker certification.",
+  "locales": [
+    "en",
+    "zh-Hans",
+    "ko",
+    "ja",
+    "id"
+  ],
+  "entries": 1,
+  "scope": [
+    "Image ready, but the cover art may not be at full size. Create the image again to try for a sharper cover."
+  ],
+  "context": "Status line of the achievement image dialog, above the preview and the Create image and Download PNG buttons. Shown when the song's larger cover could not be resolved or loaded in time, so the image may show its small thumbnail enlarged, or no cover. A Best 50 never shows it.",
+  "checks": [
+    "Both uncertainties survive in every language: the cover may not be at full size, and creating the image again may or may not give a sharper one. An earlier draft that stated both as facts was withdrawn before release because the loader cannot always know whether a larger cover exists.",
+    "Established terms are reused: the ready-message opening, the Create image verb, and each catalog's existing word for the jacket image.",
+    "Politeness level and punctuation match the neighbouring messages in each language.",
+    "Existing English wording and all other translations are unchanged."
+  ],
+  "translations": {
+    "zh-Hans": "图片已生成，但封面图可能不是完整尺寸。可以重新生成图片，尝试获得更清晰的封面。",
+    "ko": "이미지가 준비되었지만 재킷 이미지가 원래 크기가 아닐 수 있습니다. 이미지를 다시 만들면 재킷이 더 선명해질 수 있습니다.",
+    "ja": "画像を作成しましたが、ジャケット画像が本来のサイズではない可能性があります。もう一度作成すると、ジャケットがより鮮明になる場合があります。",
+    "id": "Gambar siap, tetapi gambar sampul mungkin tidak dalam ukuran penuh. Buat gambar lagi untuk mencoba mendapatkan sampul yang lebih tajam."
+  },
+  "visual_validation": "The browser regression shows the line in all five languages at 320 and 280 CSS pixels and requires it to wrap inside the dialog without widening the page. This review record does not itself assert those tests passed."
+}

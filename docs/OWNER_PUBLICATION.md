@@ -5,40 +5,54 @@ For the fixed Access-protected Worker-only rehearsal, use
 
 ## Current production
 
-Since 6 December 2026 (04:52 UTC) production is Pages deployment
-`9c7ca136-e52f-4971-9ec4-bde6bbae4a0a`
-(<https://9c7ca136.maimai-party.pages.dev>), an interface release built from
-`main` at `1120d47110b35fbc82b49658217915e9a1f6d772`. The catalog is unchanged
-(`research-38c3efcc0fdf`). The rollback deployment is
-`d304f59d-75c2-4e44-90b3-8f8b7da32550`, the 24 November release from
-`84624211d1200320f8828b7141ca7afad6f85bd7`.
+Since 27 December 2026 (07:27 UTC) production is version
+`8a0e37af-6942-4e22-8a2d-c0ef40e3cb13` of the Worker `maimai-party-site`, a
+catalog release built from `main` at
+`bd7f66ad3d222bc7f5593bfc779ef05719990384`. It adds three songs (13 charts) from
+SEGA's Japan list; no chart was removed and three changed. The catalog is
+`research-f59e3526782e` (1,725 songs, 7,381 charts). It is the first release
+built with the split registry (pull requests 114 and 115). The rollback version
+is `61e3bf2e-b35d-4a73-bd11-1ff4b047cb77`, the interface release of 21 December
+(17:07 UTC) from `08a4092cf9b7d27b798bb0cc2b5928f1954b7c79` (pull request 112),
+with catalog `research-96f65527e4fb`.
 
-It is the first release published to both hosts. The same files are version
-`297c9b75-a5b9-4df3-bb6c-101db70556e1` of the Worker `maimai-party-site`,
-deployed at 100% after Pages was published. That Worker has no route and no
-`workers.dev` address, so Pages still answers `maimai.party`; the other Workers
-were not redeployed. Until the cutover every production release goes to both
-hosts in this order.
+The Worker answers `maimai.party` since 14 December 2026 (01:09 UTC), when the
+route `maimai.party/*` was added; until then Pages did. The same files are Pages
+deployment `3cd2e37a-2662-4dfe-ba3c-51542315e1bb`
+(<https://3cd2e37a.maimai-party.pages.dev>), published before the Worker deploy.
+Pages is what would answer if the route were removed, so until the Pages project
+is retired every production release goes to both hosts, Pages first and then the
+Worker, and none goes to the Worker alone. The Pages rollback deployment is
+`292cd6bc-17c3-41db-814e-99babcb76263`. The other Workers were not redeployed by
+this release.
 
-Three things are new in the published files: the analytics tag is part of the
-pages (the Pages project's own insertion was switched off before the release, and
-`/support` carries no tag), `_redirects` carries the 35 alias lines, and
-`_headers` adds `Access-Control-Allow-Origin: *` and `X-Robots-Tag: noindex` for
-the `pages.dev` address.
+Adam asked for this catalog run and its publication on 26 December, before it was
+built, and it also falls under his standing approval of 19 December 2026 for
+catalog updates (see [the catalog workflow](CATALOG_UPDATES.md)): Claude applied
+it after the checks and emailed him the summary; he had not seen this release's
+checks beforehand. The release was prepared, previewed
+(`036c4331-a63c-4efc-aa80-aef79a8a51ea`), uploaded to the Worker as an inactive
+version and compared there with a full sweep of 77,945 addresses and the
+2,891-case sample; its differences from the release, all effects of a version
+address outside the zone, are the kinds accepted by name on 6 December
+([Comparing a host with a release](HOSTING_COMPARISON.md)). After the deploy the
+same sample through `maimai.party` showed nothing unexplained, and the zone
+recorded no server error in 522 visitor requests over the first sixteen minutes.
+The release folder `catalog-20261227` holds the full record: `deployment.json`
+(source, changes, the catalog run, checks before and after publication, the
+approval and the upload command), `worker-version.json` and
+`worker-deployment.json`. `C:\Dev\maimai\WORKSPACE-RETENTION.md` lists that
+folder, its archive and what the next release is built on. Update this section
+after each production release; the driver's `status` names it as the last step.
 
-The release was prepared, previewed (`76d7de91-fdc6-4805-8d0c-7864ad9f0097`),
-uploaded to the Worker as an inactive version and compared there, approved, and
-recorded with the release driver described below. The Worker version was
-checked against the release with a full sweep of 73,914 addresses and the
-2,893-case sample; its differences from the release, all effects of a version
-address outside the zone, were accepted by name
-([Comparing a host with a release](HOSTING_COMPARISON.md)). The release folder
-`interface-20261205` holds the full record: `deployment.json` (source, changes,
-checks before and after publication, the approval and the upload command),
-`worker-version.json` and `worker-deployment.json`.
-`C:\Dev\maimai\WORKSPACE-RETENTION.md` lists that folder, its archive and what
-the next release is built on. Update this section after each production
-release; the driver's `status` names it as the last step.
+The interface release of 21 December renewed the copy of the Diving-Fish and LXNS
+song lists that tracker imports are matched with, applied twelve reviewed artist
+spellings, and shows a China tracker profile's Best 50 total as its rating
+([Direct imports](DIRECT_IMPORTS.md)). No tracker import was run against its files
+before or after publication: only the production hostname serves one, and it needs
+a real tracker account. The provider import Worker `maimai-provider-imports` was
+redeployed separately that morning (version `425b7d4e`, pull request 111: LXNS
+BUDDY scores above 101 are read).
 
 The [3 October 2026 release](PRODUCTION_RELEASE_20261003.md) and the launch
 record further down (12 September) are historical, not the current deployment.

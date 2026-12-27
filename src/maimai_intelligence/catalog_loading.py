@@ -17,7 +17,7 @@ from .serialization import MAX_BYTES, canonical
 MAX_CATALOG_BYTES = 64 * 1024 * 1024
 DETAIL_BYTES = 8 * 1024 * 1024
 
-# Public presentation inputs. Acquisition diagnostics stay in the accepted catalog.
+# Public presentation inputs. Acquisition diagnostics stay in the registry and package.
 INDEX_FIELDS = {
     "package",
     "review",

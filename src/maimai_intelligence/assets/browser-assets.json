@@ -2,16 +2,16 @@
   "version": 1,
   "tool": "esbuild-0.28.2",
   "entries": {
-    "hosted": "browser/browser-entry-B3SNPKCM.js",
-    "offline": "browser/browser-offline-SCRWIZ2V.js"
+    "hosted": "browser/browser-entry-BLI6UY6A.js",
+    "offline": "browser/browser-offline-BZGHJDWG.js"
   },
   "assets": {
-    "browser/browser-entry-B3SNPKCM.js": {
-      "sha256": "f0eea196cdfa29d7516ab6eea8092445767b5ffccca4f0b24071c4f4db304419",
+    "browser/browser-entry-BLI6UY6A.js": {
+      "sha256": "0a9886c84eff783bf1b100b852c0ad9e8b38fa4c8a1835ca52225793d06d5709",
       "bytes": 25348
     },
-    "browser/import-provider-XUKXAVNQ.js": {
-      "sha256": "b93e31392bd1616447b0297bb24645818dc46e28784acb32493811f5f2087842",
+    "browser/import-provider-6AE2I62C.js": {
+      "sha256": "6f92f9860b9fc348431ceb0b79125cc9589cb3ec0266bb599ad760877d6254fb",
       "bytes": 148
     },
     "browser/import-dxrating-metadata-HYUWQCVX.js": {
@@ -26,25 +26,25 @@
       "sha256": "067738c39f4e09f707b43c2028d873a12f3dc814b02fd3d85fe09c266d102f56",
       "bytes": 388361
     },
-    "browser/score-export-canvas-QRC6YRKW.js": {
-      "sha256": "9713e296455fd05601493e43fc30a23178813346c31beea9f5a169536c602162",
-      "bytes": 17517
+    "browser/score-export-canvas-V2YNHMYN.js": {
+      "sha256": "1500088d1672c8911a905012839b626657cfa6e6331f7a02f32d4d670b21ab47",
+      "bytes": 17825
     },
     "browser/export-artwork-7N3HWYBT.js": {
       "sha256": "6a6ec07e821ee244762870c520eef986d899e15090b66369423ac8f0e0867404",
       "bytes": 1133568
     },
-    "browser/application-RYQPOA7A.js": {
-      "sha256": "7dcdecb0107b881a0c70500ef5e87e992b29402f035c28db35618bbbea2b168d",
-      "bytes": 598796
+    "browser/application-3BPHWL7T.js": {
+      "sha256": "349407b98d24ea3378cdddaffcfafa36dcccb025bd8151585f754889046ee75e",
+      "bytes": 599435
     },
     "browser/chunk-CLAI2OKG.js": {
       "sha256": "109050a668b5dcba2a9240c35b7b5e386f4849a911e1a2dd859736bf7da3760a",
       "bytes": 3038
     },
-    "browser/chunk-EAJOSQOB.js": {
-      "sha256": "b5777ec6c5c3ddc28c47f8c28a8b0b5f24073f664df22c99a233227faa6a4c96",
-      "bytes": 579753
+    "browser/chunk-W3A5P727.js": {
+      "sha256": "45e2bac9f9669fcc527d110053e245c83aa4bd6a83591e2d947089eccde1fea7",
+      "bytes": 584690
     },
     "browser/chunk-G73ELE5B.js": {
       "sha256": "69e8596e51822d4fc2995074cd6c38344a090f8a3f4e12dc2ce4605c3086d116",
@@ -58,9 +58,9 @@
       "sha256": "ff9e0dca4365b7b1581e7275f3c6dbcf1474ffb874d81a3375ecf7a835dbaa6f",
       "bytes": 106
     },
-    "browser/browser-offline-SCRWIZ2V.js": {
-      "sha256": "8a87c007ee33416f03bee9dcc533aeae459142d73a6d1fd51a1d298f15bb2917",
-      "bytes": 3153922
+    "browser/browser-offline-BZGHJDWG.js": {
+      "sha256": "20768994798e4572f5a9d39561459aaad5604939cee44f4be976aadd4b623ec0",
+      "bytes": 3159796
     },
     "browser/recovery-pagination-c898b2432a221525.js": {
       "sha256": "c898b2432a221525bd523d99a8666f562002886ac907d715f3d1687e07c366b6",
@@ -87,11 +87,11 @@
     "lab-loader.js"
   ],
   "preloads": [
-    "browser/application-RYQPOA7A.js",
+    "browser/application-3BPHWL7T.js",
     "browser/chunk-CLAI2OKG.js",
-    "browser/chunk-EAJOSQOB.js",
     "browser/chunk-G73ELE5B.js",
     "browser/chunk-UU47NNFH.js",
+    "browser/chunk-W3A5P727.js",
     "browser/chunk-WOT6VMZA.js"
   ],
   "recoveryPagination": "browser/recovery-pagination-c898b2432a221525.js"

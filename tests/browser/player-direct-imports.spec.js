@@ -397,7 +397,11 @@ for (const provider of ['diving-fish', 'lxns']) test(provider + ' exact metadata
   await connect(page, provider);
   await expect(page.locator('.player-import-provenance')).toHaveText((provider === 'lxns' ? 'LXNS' : 'Diving-Fish') + ' · China');
   await expect(page.locator('#player-import-dialog')).not.toContainText('Unmatched PB charts:');
+  // The tracker's own Best 50 total is the only rating a China profile shows.
+  await expect(page.locator('#player-import-dialog .player-profile-rating-label')).toHaveText('Best 50 rating');
+  await expect(page.locator('#player-import-dialog .player-rating')).toHaveAttribute('aria-label', 'Best 50 rating 260');
   await accept(page);
+  await expect(page.locator('#player-status .player-rating')).toHaveAttribute('aria-label', 'Best 50 rating 260');
   const imported = await saved(page);
   expect(imported.data.player.key).toBe(provider + ':maimaidx:cn:' + 'b'.repeat(64));
   if (provider === 'lxns') expect(Object.values(imported.data.records).map(row => row.rate)).toEqual([260]);
