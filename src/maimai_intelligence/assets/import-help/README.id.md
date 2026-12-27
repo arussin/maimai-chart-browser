@@ -104,11 +104,12 @@ Jika Anda mengekspor format DXRating dari analyzer, gunakan bagian DXRating di b
 
 ## Tomomai
 
-1. Ini adalah metode respons API untuk pengguna tingkat lanjut. Ikuti pengaturan kunci pribadi **Settings → Developer** yang didokumentasikan Tomomai dan gunakan klien API yang Anda percayai. Party tidak memiliki kolom kunci API.
-2. Simpan hanya isi JSON dari respons yang berhasil untuk `GET /api/v1/snapshots/latest?region=<region>` pada instalasi Tomomai Anda. Kunci memerlukan izin metadata snapshot dan pembacaan lagu yang disebutkan dalam dokumentasi. Lihat [panduan kunci pribadi](https://github.com/shedaniel/tomomai/blob/ee29589979ed37eb0203ab00781d5e70c984ccb2/apps/main/content/developer/guides/api-keys.mdx).
-3. Buka bagian Tomomai di Party. Isi label akun dan wilayah yang sesuai, lalu pilih berkas JSON.
+1. Masuk ke Tomomai dan buka profil maimai DX Anda sendiri. Pilih tab **Developer**, lalu **Export Snapshot as JSON**. Berkas `snapshot-<id>.json` akan disimpan.
+2. Buka bagian Tomomai di Party. Isi label akun, pilih wilayah yang sama dengan snapshot, lalu pilih berkas JSON.
 
-Respons B50 hanya memuat sebagian skor. Respons yang hanya berisi catatan terbaru tetap disimpan sebagai pengamatan skor, bukan PB atau permainan yang dihitung; satu halaman tidak mencakup seluruh riwayat. Belum ada tombol unduh JSON skor biasa yang terverifikasi. Gambar dan arsip permintaan jaringan tidak didukung.
+Jika memakai API Tomomai, simpan isi JSON dari respons yang berhasil untuk `GET /api/v1/games/maimai/snapshots/latest?region=<region>`. Kunci memerlukan izin metadata snapshot dan pembacaan lagu; lihat [panduan kunci pribadi](https://github.com/shedaniel/tomomai/blob/d68dc0fc0aa2420ad793ce02f4609e6e37ff364a/apps/main/content/developer/guides/api-keys.mdx). Alamat lama `/api/v1/snapshots/latest` kini hanya mengembalikan pesan galat. Party tidak memiliki kolom kunci API.
+
+Unduhan hanya memuat skor dalam snapshot tersebut, jadi perbarui Tomomai lebih dulu jika Anda menginginkan hasil yang lebih baru. Respons API B50 hanya memuat sebagian skor. Respons yang hanya berisi catatan terbaru tetap disimpan sebagai pengamatan skor, bukan PB atau permainan yang dihitung; satu halaman tidak mencakup seluruh riwayat. Skor Utage tidak disertakan. Gambar dan arsip permintaan jaringan tidak didukung.
 
 <a id="jietng"></a>
 

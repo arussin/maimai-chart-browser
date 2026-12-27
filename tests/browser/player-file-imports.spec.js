@@ -225,6 +225,41 @@ test("JSON preview preserves exact and unmatched scores, reloads locally, and ne
   ).toEqual([]);
 });
 
+test("Tomomai site download without chart IDs matches, and a later API response updates the same chart", async ({ page }) => {
+  await boot(page);
+  const { songs: [row] } = await snapshot(page, { unmatched: false });
+  const { songId, ...named } = row;
+  const difficulties = ["BASIC", "ADVANCED", "EXPERT", "MASTER", "RE:MASTER"];
+  await preview(page, {
+    metadata: { displayName: "Synthetic Snapshot", region: "intl", fetchedAt: "2026-10-01T12:00:00.000Z" },
+    songs: [
+      { ...named, difficulty: row.difficulty.replace(":", "").toLowerCase(), type: row.type.toLowerCase(), rating: 200 },
+      { ...named, difficulty: "utage" },
+    ],
+    iconUrl: null,
+  });
+  await expect(page.locator("#player-import-dialog")).toContainText("Unsupported Utage rows excluded");
+  await expect(page.locator("#player-import-dialog")).not.toContainText("Unmatched PB charts");
+  await commit(page);
+  const achievement = () => page.evaluate(() => maimaiPersonal.record(maimaiResearchCatalog.catalog[0])?.achievement);
+  expect(await achievement()).toBe(987654);
+  const first = await saved(page);
+  expect(Object.keys(first.data.charts)).toHaveLength(1);
+  await preview(page, {
+    game: "maimai",
+    fetchedAt: "2026-10-02T12:00:00.000Z",
+    displayName: "Synthetic Snapshot",
+    songs: [{
+      songId, songName: row.songName, artist: row.artist, level: row.level, levelPrecise: null,
+      difficulty: difficulties.indexOf(row.difficulty), type: row.type === "DX" ? 1 : 0,
+      scoreValue: 999999, secondaryScore: 0, comboStatus: 1, syncStatus: 0, clearStatus: 0,
+    }],
+  });
+  await commit(page);
+  await expect.poll(achievement).toBe(999999);
+  expect(Object.keys((await saved(page)).data.charts)).toEqual(Object.keys(first.data.charts));
+});
+
 test("current DXRating file loads its lookup on import, matches, and survives reload without provider calls", async ({ page }) => {
   const requests = [];
   page.on("request", request => requests.push(request.url()));

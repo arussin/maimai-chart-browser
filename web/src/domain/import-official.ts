@@ -36,7 +36,7 @@ export interface ImportResult {
   displayName: string | null;
   coverage: 'partial' | 'unknown' | 'full';
   excludedUtage?: number;
-  sourceRegion?: 'jp' | 'intl';
+  sourceRegion?: 'jp' | 'intl' | 'cn';
 }
 
 export type OfficialImportProvider = 'diving-fish' | 'lxns';
@@ -549,31 +549,89 @@ function tomomaiChartID(value: unknown): string {
   return match[1];
 }
 
+/** A song from Tomomai's JSON download, which names songs but carries no chart ID. */
+function tomomaiNamedSong(song: JsonObject): string {
+  const title = songTitle(song.songName, true),
+    artist = text(song.artist, 'song artist');
+  if (!title.trim() && !artist.trim())
+    throw rejected('record_identity', 'Tomomai song has no ID, title or artist.');
+  return JSON.stringify([title, artist]);
+}
+
+/** False for a real Tomomai chart ID, which is what an API response supplies. */
+export function isTomomaiNamedSong(songID: string): boolean {
+  return !/^[A-Za-z0-9_-]{8}$/.test(songID);
+}
+
+// GET /api/v1/games/maimai/codes: a code is its key's index and keys are only appended.
+const TOMOMAI_DIFFICULTIES = ['basic', 'advanced', 'expert', 'master', 'remaster', 'utage'];
+const TOMOMAI_TYPES = ['std', 'dx'];
+const TOMOMAI_COMBOS = ['none', 'fc', 'fc+', 'ap', 'ap+'];
+const TOMOMAI_SYNCS = ['none', 'sync', 'fs', 'fs+', 'fdx', 'fdx+'];
+
+/** Names from the JSON download and older API; integer codes from the current API. */
+function tomomaiKey(value: unknown, keys: readonly string[], name: string): unknown {
+  return typeof value === 'number' ? keys[integer(value, name, 0, keys.length - 1)] : value;
+}
+
 function tomomai(input: unknown): ImportResult {
   const data = object(input);
+  // Tomomai also serves CHUNITHM, whose codes would read as maimai charts.
+  if (data.game != null && data.game !== 'maimai')
+    throw rejected('record_shape', 'This Tomomai file is not from maimai.');
   const recent = 'plays' in data;
   if (!recent && data.songs === null)
     throw rejected('record_shape', 'Tomomai response does not include song scores.');
+  // The site's own "Export Snapshot as JSON" keeps its header under metadata.
+  const download = !recent && data.metadata != null;
+  const header = download ? object(data.metadata) : data;
   const scores = array(recent ? data.plays : data.songs);
-  const b50 = !recent && scores.some((score) => 'rating' in object(score));
+  // An API response rates only a Best 50; the download rates every song.
+  const b50 = !recent && !download && scores.some((score) => 'rating' in object(score));
+  const region = download ? header.region : undefined;
+  if (region != null && region !== 'jp' && region !== 'intl' && region !== 'cn')
+    throw rejected('record_shape', 'Invalid Tomomai game region.');
   return {
-    capturedAt: recent ? null : timestamp(data.fetchedAt),
-    displayName: text(data.displayName, 'display name') || null,
+    capturedAt: recent ? null : timestamp(header.fetchedAt),
+    displayName: text(header.displayName, 'display name') || null,
+    ...(region == null ? {} : { sourceRegion: region }),
     coverage: recent || b50 ? 'partial' : 'unknown',
     ...mapRows(scores, (score) => {
       const song = recent ? object(score.song) : score;
+      const coded = 'scoreValue' in score;
+      const chartDifficulty = tomomaiKey(song.difficulty, TOMOMAI_DIFFICULTIES, 'difficulty');
+      // Tomomai files Utage as a difficulty of an ordinary STD or DX chart.
+      if (typeof chartDifficulty === 'string' && chartDifficulty.toLowerCase() === 'utage')
+        throw new UnsupportedUtage('Utage charts are not supported by this importer.');
+      const details = recent && score.details != null ? object(score.details) : null;
       const result = row({
         kind: recent ? 'observation' : 'pb',
-        sourceSongID: tomomaiChartID(song.songId),
+        sourceSongID:
+          download && song.songId == null ? tomomaiNamedSong(song) : tomomaiChartID(song.songId),
         title: songTitle(song.songName, true),
         artist: text(song.artist, 'song artist'),
         sourceGenre: text(song.genre, 'genre'),
-        format: format(song.type),
-        difficulty: difficulty(song.difficulty),
-        achievement: integer(score.achievement, 'achievement ticks', 0, 1_010_000),
-        lamp: flag(score.fc),
-        sync: flag(score.fs, true),
-        dxScore: optionalNumber(score.dxScore, 'DX score', 100_000_000, true),
+        format: format(tomomaiKey(song.type, TOMOMAI_TYPES, 'chart type')),
+        difficulty: difficulty(chartDifficulty),
+        achievement: integer(
+          coded ? score.scoreValue : score.achievement,
+          'achievement ticks',
+          0,
+          1_010_000,
+        ),
+        lamp: flag(
+          coded ? tomomaiKey(score.comboStatus, TOMOMAI_COMBOS, 'combo status') : score.fc,
+        ),
+        sync: flag(
+          coded ? tomomaiKey(score.syncStatus, TOMOMAI_SYNCS, 'sync status') : score.fs,
+          true,
+        ),
+        dxScore: optionalNumber(
+          coded ? score.secondaryScore : score.dxScore,
+          'DX score',
+          100_000_000,
+          true,
+        ),
         constant:
           song.levelPrecise == null
             ? null
@@ -582,16 +640,33 @@ function tomomai(input: unknown): ImportResult {
         timeAchieved: recent ? timestamp(text(score.playedAt, 'play timestamp', true)) : null,
       });
       if (recent) {
-        result.maxDxScore = optionalNumber(score.maxDxScore, 'maximum DX score', 100_000_000, true);
-        if (score.maxCombo != null) {
-          const count = text(score.maxCombo, 'maximum combo');
+        // The current API moved these into details and reports an unknown maximum as 0.
+        const playlog = details
+          ? details.playlog == null
+            ? null
+            : object(details.playlog)
+          : score.notes == null
+            ? null
+            : object(score.notes);
+        const maximum = optionalNumber(
+          details ? details.maxDxScore : score.maxDxScore,
+          'maximum DX score',
+          100_000_000,
+          true,
+        );
+        result.maxDxScore = details && maximum === 0 ? null : maximum;
+        const combo = details ? playlog?.maxCombo : score.maxCombo;
+        if (typeof combo === 'number')
+          result.maxCombo = integer(combo, 'maximum combo', 0, 100_000_000);
+        else if (combo != null) {
+          const count = text(combo, 'maximum combo');
           if (!/^\d{1,8}$/.test(count)) throw rejected('record_score', 'Invalid maximum combo.');
           result.maxCombo = integer(Number(count), 'maximum combo', 0, 100_000_000);
         }
-        if (score.notes != null) {
-          const notes = object(score.notes);
-          result.fast = optionalNumber(notes.fast, 'fast count', 100_000_000, true);
-          result.slow = optionalNumber(notes.late, 'late count', 100_000_000, true);
+        if (playlog) {
+          const notes = details ? object(playlog.notes) : playlog;
+          result.fast = optionalNumber(playlog.fast, 'fast count', 100_000_000, true);
+          result.slow = optionalNumber(playlog.late, 'late count', 100_000_000, true);
           const groups = ['tap', 'hold', 'slide', 'touch', 'break'].map((name) =>
             object(notes[name]),
           );

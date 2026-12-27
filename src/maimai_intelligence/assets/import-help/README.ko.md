@@ -104,11 +104,12 @@ Party에서 연결을 해제하면 보관 중인 접근 권한이 삭제됩니�
 
 ## Tomomai
 
-1. 고급 API 응답 방법입니다. Tomomai의 **Settings → Developer** 개인 키 안내와 신뢰할 수 있는 API 클라이언트를 사용하세요. Party에는 API 키 입력란이 없습니다.
-2. 이용하는 Tomomai의 `GET /api/v1/snapshots/latest?region=<region>`에서 성공한 JSON 응답 본문만 저장합니다. 스냅샷 메타데이터와 곡 성적 읽기 권한이 필요합니다. [개인 키 안내](https://github.com/shedaniel/tomomai/blob/ee29589979ed37eb0203ab00781d5e70c984ccb2/apps/main/content/developer/guides/api-keys.mdx)를 참고하세요.
-3. Party에서 Tomomai를 열고 계정 표시 이름을 입력합니다. 내보낸 데이터에 맞는 지역을 지정한 뒤 JSON 파일을 선택합니다.
+1. Tomomai에 로그인하고 자신의 maimai DX 프로필을 엽니다. **Developer** 탭에서 **Export Snapshot as JSON**을 선택하면 `snapshot-<id>.json`이 저장됩니다.
+2. Party에서 Tomomai를 열고 계정 표시 이름을 입력합니다. 스냅샷과 같은 지역을 지정한 뒤 JSON 파일을 선택합니다.
 
-B50은 일부 기록입니다. 최근 기록만 있는 응답은 관측 기록으로 보관하며 PB나 플레이 횟수에 더하지 않습니다. 한 페이지가 전체 이력은 아닙니다. 일반 성적 JSON 다운로드 버튼은 확인되지 않았습니다. 이미지나 네트워크 기록 파일은 지원하지 않습니다.
+Tomomai API를 사용한다면 `GET /api/v1/games/maimai/snapshots/latest?region=<region>`에서 성공한 JSON 응답 본문을 저장합니다. 키에는 스냅샷 메타데이터와 곡 성적 읽기 권한이 필요합니다. [개인 키 안내](https://github.com/shedaniel/tomomai/blob/d68dc0fc0aa2420ad793ce02f4609e6e37ff364a/apps/main/content/developer/guides/api-keys.mdx)를 참고하세요. 이전 주소 `/api/v1/snapshots/latest`는 이제 오류만 반환합니다. Party에는 API 키 입력란이 없습니다.
+
+내려받은 파일에는 해당 스냅샷의 성적만 들어 있습니다. 더 최근 성적이 필요하면 먼저 Tomomai를 업데이트하세요. B50 API 응답은 일부 기록입니다. 최근 기록만 있는 응답은 관측 기록으로 보관하며 PB나 플레이 횟수에 더하지 않습니다. 한 페이지가 전체 이력은 아닙니다. 우타게 성적은 제외됩니다. 이미지나 네트워크 기록 파일은 지원하지 않습니다.
 
 <a id="jietng"></a>
 

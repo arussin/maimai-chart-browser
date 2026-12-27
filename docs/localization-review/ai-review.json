@@ -45,18 +45,18 @@
     "src/maimai_intelligence/assets/locales/player-sources.json": "925dd0f0369db46998c071dd97b704fb19399980607f13bf0f6d6ec9a99c219c",
     "src/maimai_intelligence/assets/locales/player-maishift.json": "e1dd639655b9916aa5c8fe51dd4526aedca1cb347ec430291034a15e99bea277",
     "src/maimai_intelligence/assets/locales/maishift-pilot.json": "a8bf4dd18c54c7898241462e7cbc5272d360aa645d9c989c92ef8aca26b695d3",
-    "src/maimai_intelligence/assets/import-help/README.ja.md": "87d5dcb4a611bf9ab927275b3feeb1a381a2bd30613cfa0d0a076d1a58e3d577",
-    "src/maimai_intelligence/assets/import-help/README.ko.md": "091cab284321c91c941f976d2dac023bed4e8b95125a0a4948305ca991f26a1c",
-    "src/maimai_intelligence/assets/import-help/README.md": "4178520da193293a200f329d82dacb62304b5a5bed22c937caccb1473d563d73",
-    "src/maimai_intelligence/assets/import-help/README.zh-Hans.md": "628274e107b43297bc86aad1556970fa461cd20ab60eb6976a02a49e5099c3f2",
+    "src/maimai_intelligence/assets/import-help/README.ja.md": "d4f9579a06fbb1cc36e2a6f0dd63c1563e58a7d27d06899592fd40e2da94b298",
+    "src/maimai_intelligence/assets/import-help/README.ko.md": "1b517406d694952c46b6d44710a746aca791b4fdafe813ebd5ca7469dfcff134",
+    "src/maimai_intelligence/assets/import-help/README.md": "ff481b91811665e3aa6aa8398ce7e1d7d49b8dab8a4c501e4d9873392de8c0e7",
+    "src/maimai_intelligence/assets/import-help/README.zh-Hans.md": "2b1d0950d13a199f5de6f38ed6f8dda29d8bda0e8cfc128db0cfe31d3a6bfe4e",
     "src/maimai_intelligence/assets/song-display-readings.json": "71960f736531381708777e1d61f5818f393f7b37dc014abec2c58ff08376a63d",
     "src/maimai_intelligence/assets/locales/card-history.json": "0d706787dad9dbbce0a748b55fe2a89a86661ae0f6cca95fe97c408912ccad36",
     "README.id.md": "f95b7c38bbcec394c785fa97ae4f6168eb9bb01b8516ffa6d194138a6a8e4708",
-    "src/maimai_intelligence/assets/import-help/README.id.md": "1ac687ef1fa2c47dae65a38b03888fbf9ca7e19ac349d897520b54b71102d754",
+    "src/maimai_intelligence/assets/import-help/README.id.md": "0d111a48fa64b465d6024901e05c650e13f57e8ba294673b882816ff67f0729d",
     "src/maimai_intelligence/assets/locales/bpm-filter.json": "de56afac29a72d7fcd7b55e74215fab9a34bb5ae16300984f692846866b71034",
     "src/maimai_intelligence/assets/locales/score-export.json": "7db7d3299f22b2f258dc974a745c06d2f9f02e32c2f37067e2ec7de1e00f1a3e",
     "src/maimai_intelligence/assets/locales/player-connections.json": "3251d1535f8f9416aeea220042950e02c9feb0637182ee591e83e99aaa7edfb5",
-    "src/maimai_intelligence/assets/locales/player-file-imports.json": "bdeaed703505e64eb5e871a019af0fc946b11d4263573c6f83ca7b568e667c01",
+    "src/maimai_intelligence/assets/locales/player-file-imports.json": "b2c7fc1e5c5330894678f6362c98155ab59013fbd91117d620990f706738c52e",
     "src/maimai_intelligence/assets/support-footer.html": "90258419b15f9281e37a82478da07a53f20e3d58c24cbbe697af3c94f48b94c8",
     "src/maimai_intelligence/assets/locales/import-chooser.json": "dfc86dc57372dfe8ff1a51dfed04f10756e2425050697435ddb0841a4bae577a"
   },
@@ -436,6 +436,13 @@
       "method": "AI contextual translation review with an independent second reading; not native-speaker certification.",
       "record": "docs/localization-review/best50-rating-20261221.json",
       "scope": "Two new entries for a mainland China tracker profile's rating caption and its accessible label, in English, Simplified Chinese, Korean, Japanese and Indonesian. No existing wording or translation changed."
+    },
+    {
+      "date": "2026-12-27",
+      "reviewer": "Claude",
+      "method": "AI contextual translation review; not native-speaker certification.",
+      "record": "docs/localization-review/tomomai-download-20261227.json",
+      "scope": "One unused Tomomai file-dialog sentence and its translations removed; the dialog reuses the reviewed JSON-export sentence. No remaining interface translation changed. Tomomai import help rewritten in all five languages."
     }
   ],
   "song_discovery_review": {

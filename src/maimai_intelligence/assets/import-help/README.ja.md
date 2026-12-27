@@ -104,11 +104,12 @@ Party で接続を解除すると、保持しているアクセス許可を削�
 
 ## Tomomai
 
-1. 上級者向けの API 応答読み込みです。Tomomai の **Settings → Developer** で説明されている個人キーと、信頼できる API クライアントを使います。Party に API キーの入力欄はありません。
-2. 利用先の `GET /api/v1/snapshots/latest?region=<region>` の正常な JSON 応答本文だけを保存します。スナップショットのメタデータと楽曲成績の読み取り権限が必要です。[個人キーのガイド](https://github.com/shedaniel/tomomai/blob/ee29589979ed37eb0203ab00781d5e70c984ccb2/apps/main/content/developer/guides/api-keys.mdx)を参照してください。
-3. Party で Tomomai を開いてアカウント名を入力し、エクスポートしたデータの地域を選んでから、JSON ファイルを選択します。
+1. Tomomai にログインし、自分の maimai でらっくすのプロフィールを開きます。**開発者** タブで **スナップショットをJSONでエクスポート** を選ぶと、`snapshot-<id>.json` が保存されます。
+2. Party で Tomomai を開いてアカウント名を入力し、スナップショットと同じ地域を選んでから、JSON ファイルを選択します。
 
-B50 は一部の成績です。最近の成績だけの応答は観測レコードとして保持し、PB やプレイ数には加算しません。1 ページを全履歴とは扱いません。通常の成績 JSON ダウンロードボタンは未確認です。画像や通信アーカイブには未対応です。
+Tomomai の API を使う場合は、`GET /api/v1/games/maimai/snapshots/latest?region=<region>` の正常な JSON 応答本文を保存します。キーにはスナップショットのメタデータと楽曲成績の読み取り権限が必要です。[個人キーのガイド](https://github.com/shedaniel/tomomai/blob/d68dc0fc0aa2420ad793ce02f4609e6e37ff364a/apps/main/content/developer/guides/api-keys.mdx)を参照してください。以前の `/api/v1/snapshots/latest` は現在エラーだけを返します。Party に API キーの入力欄はありません。
+
+ダウンロードに含まれるのは、そのスナップショットの成績だけです。新しい成績が必要な場合は、先に Tomomai を更新してください。B50 の API 応答は一部の成績です。最近の成績だけの応答は観測レコードとして保持し、PB やプレイ数には加算しません。1 ページを全履歴とは扱いません。宴譜面の成績は取り込みません。画像や通信アーカイブには未対応です。
 
 <a id="jietng"></a>
 

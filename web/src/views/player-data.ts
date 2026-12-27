@@ -1115,11 +1115,9 @@ export function createPlayerData(ports: PersonalPorts) {
         fields.append(
           make(
             'p',
-            chosen === 'tomomai'
-              ? 'Choose a saved API response (JSON).'
-              : chosen === 'tachi'
-                ? 'Imports score observations, not personal bests.'
-                : 'Choose a JSON export.',
+            chosen === 'tachi'
+              ? 'Imports score observations, not personal bests.'
+              : 'Choose a JSON export.',
           ),
           accountLabel,
           regionLabel,
